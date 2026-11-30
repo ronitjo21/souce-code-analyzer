@@ -1,356 +1,93 @@
-import React, { useState, useEffect, useCallback, useRef } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import Icon from "./components/icons";
-import PipelineRail, { STAGES } from "./components/PipelineRail";
+import LandingPage, { Brand, Dialog } from "./components/LandingPage";
 import NewProjectPanel from "./components/NewProjectPanel";
-import ProjectCard from "./components/ProjectCard";
+import PipelineRail from "./components/PipelineRail";
+import IndexingView from "./components/IndexingView";
 import ChatPanel from "./components/ChatPanel";
-import VulnerabilityModal from "./components/VulnerabilityModal";
-import { listProjects, startIngest, deleteProject as apiDeleteProject, askQuestion as apiAskQuestion, getChatHistory, pollIngestStatus, login, logout, checkAuth } from "./lib/api";
-import starkLogo from "/stark.svg";
+import ReportView from "./components/VulnerabilityModal";
+import CodeScene from "./components/CodeScene";
+import { listProjects, startIngest, deleteProject, streamQuestion, getChatHistory, pollIngestStatus, checkAuth, logout, retryIngest } from "./lib/api";
 
-/* ---------------------------------- login ---------------------------------- */
-
-function Login({ onLogin }) {
-  const [password, setPassword] = useState("");
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(false);
-
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    setLoading(true);
-    setError("");
-    try {
-      await login(password);
-      onLogin();
-    } catch (err) {
-      setError("Invalid password");
-    }
-    setLoading(false);
-  };
-
-  return (
-    <div style={{ display: "flex", height: "100vh", alignItems: "center", justifyContent: "center", background: "var(--bg-void)" }}>
-      <form onSubmit={handleSubmit} style={{ width: "100%", maxWidth: "360px", padding: "40px", background: "var(--bg-panel)", borderRadius: "12px", border: "1px solid var(--border-hair)", boxShadow: "0 10px 30px rgba(0,0,0,0.5)" }}>
-        <div style={{ textAlign: "center", marginBottom: "32px" }}>
-          <img src={starkLogo} alt="Stark Digital" style={{ width: "48px", height: "48px", marginBottom: "16px" }} />
-          <h2 style={{ margin: 0, fontSize: "20px", color: "var(--text-primary)" }}>Sign In</h2>
-        </div>
-        {error && <div style={{ color: "var(--status-error)", marginBottom: "16px", fontSize: "14px", textAlign: "center" }}>{error}</div>}
-        <div style={{ marginBottom: "24px" }}>
-          <input
-            type="password"
-            placeholder="Admin Password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            style={{ width: "100%", padding: "12px 16px", background: "var(--bg-void)", border: "1px solid var(--border-hair)", borderRadius: "6px", color: "var(--text-primary)", fontSize: "15px" }}
-            autoFocus
-          />
-        </div>
-        <button type="submit" className="btn-accent" style={{ width: "100%", padding: "12px", justifyContent: "center" }} disabled={loading || !password}>
-          {loading ? "Authenticating..." : "Continue"}
-        </button>
-      </form>
-    </div>
-  );
+function Dashboard({ projects, openProject, openConnect, openReport, user }) {
+  const ready = projects.filter(p => p.status === "ready").length;
+  const indexing = projects.filter(p => p.status === "indexing").length;
+  const findings = projects.reduce((n, p) => n + Object.values(p.vulnerabilities || {}).reduce((a, v) => a + Number(v || 0), 0), 0);
+  return <div className="dashboard page-enter"><div className="page-heading"><div><span className="eyebrow">YOUR WORKSPACE</span><h1>A clearer view,<br /><em>{user.name.split(" ")[0]}.</em></h1><p>Pick up a conversation, inspect a finding, or explore something new.</p></div><button className="button button-red" onClick={openConnect}><Icon.Plus /> Connect repository</button></div><div className="dashboard-metrics"><article><span>Repositories</span><strong>{projects.length}</strong><small>{ready} ready to explore</small></article><article><span>Scanner findings</span><strong>{findings}</strong><small>Static matches requiring review</small></article><article><span>In progress</span><strong>{indexing}</strong><small>{indexing ? "Indexes being prepared" : "No indexing tasks running"}</small></article></div>
+    {!projects.length ? <section className="dashboard-welcome"><div><span className="eyebrow">START WITH SOMETHING YOU BUILD</span><h2>Your next insight<br />starts <em>here.</em></h2><p>Connect a GitHub repository to explore its architecture, review scanner findings, and ask questions grounded in your source.</p><button className="button button-black" onClick={openConnect}>Connect your first repository</button></div><CodeScene /></section> : <section className="repositories-section"><div className="section-title"><h2>Your repositories</h2><span>{projects.length} connected</span></div><div className="repository-grid">{projects.map(project => <article className="repository-card" key={project.id}><div className="repository-card-heading"><span className="icon-box"><Icon.Repo /></span><span className={`state-label ${project.status}`}>{project.status === "ready" ? "Ready" : project.status === "error" ? "Needs attention" : "Indexing"}</span></div><button className="repository-title" onClick={() => openProject(project.id)}>{project.name}</button><p className="repository-url">{project.url?.replace(/^https?:\/\//, "")}</p>{project.status === "indexing" ? <PipelineRail size="mini" stageIndex={project.stageIndex}/> : <div className="repository-facts"><span>{project.files || 0} files</span><span>{project.chunks || 0} code sections</span></div>}<div className="repository-card-actions"><button className="button button-subtle" onClick={() => openProject(project.id)}>{project.status === "ready" ? "Open conversation" : "View progress"}</button>{project.status === "ready" && <button className="icon-button" aria-label={`Open security report for ${project.name}`} onClick={() => openReport(project.id)}><Icon.Shield /></button>}</div></article>)}</div></section>}
+    <section className="workspace-principle"><Icon.Shield /><div><strong>Evidence before certainty.</strong><p>Scanner matches need review. AI answers are interpretations of source excerpts, and an empty report is not a security guarantee.</p></div></section></div>;
 }
 
-/* ------------------------------- empty state ------------------------------- */
-
-function EmptyState({ onOpenNew }) {
-  return (
-    <div className="empty-state">
-      <div className="empty-eyebrow">SOURCE CODE ANALYZER</div>
-      <h1 className="empty-title">
-        Ask a codebase questions
-        <br /> the way you'd ask a colleague.
-      </h1>
-      <p className="empty-sub">
-        Clone a repository, and only the relevant chunks — not the whole tree — get
-        pulled into context. Every answer cites the file it came from. Runs entirely
-        on local models: nothing leaves this machine.
-      </p>
-      <button className="btn-accent empty-cta" onClick={onOpenNew}>
-        <Icon.Plus /> Add your first project
-      </button>
-      <div className="empty-rail-wrap">
-        <div className="empty-rail-label">HOW A REPO GETS INDEXED</div>
-        <PipelineRail stageIndex={-1} />
-      </div>
-    </div>
-  );
-}
-
-/* ---------------------------------- app ---------------------------------- */
-
-export default function SourceCodeAnalyzer() {
+export default function App() {
+  const [theme, setTheme] = useState(() => localStorage.getItem("analyzer-theme") === "dark" ? "dark" : "light");
+  const [auth, setAuth] = useState(null);
+  const [authError, setAuthError] = useState("");
   const [projects, setProjects] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
-  const [reportProject, setReportProject] = useState(null);
-  const [newOpen, setNewOpen] = useState(false);
-  const [theme, setTheme] = useState("dark");
-  const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [isAuthenticated, setIsAuthenticated] = useState(null);
-  const cancelPollers = useRef({});
-
-  // Listen for 401 unauthorized events from api.js
-  useEffect(() => {
-    const handleAuthError = () => setIsAuthenticated(false);
-    window.addEventListener("unauthorized", handleAuthError);
-    return () => window.removeEventListener("unauthorized", handleAuthError);
-  }, []);
-
-  // Bypass auth and load projects on mount
-  useEffect(() => {
-    setIsAuthenticated(true);
-    loadProjects();
-  }, []);
-
-  const _chatSessionKey = (projectId) => `chat_session_${projectId}`;
-
-  // Chat history lives server-side keyed by sessionId (see backend/src/memory.py),
-  // but the browser only remembers that sessionId for as long as this tab's React
-  // state is alive — a refresh wipes it. Persist it to localStorage so a reload can
-  // restore both the session (for LLM context continuity) and the visible messages.
-  const restoreChatSession = async (projectId) => {
-    const sessionId = localStorage.getItem(_chatSessionKey(projectId));
-    if (!sessionId) return;
-    try {
-      const { messages } = await getChatHistory(projectId, sessionId);
-      if (messages && messages.length) {
-        updateProject(projectId, { sessionId, messages });
-      } else {
-        updateProject(projectId, { sessionId });
-      }
-    } catch (err) {
-      console.error(`Failed to restore chat session for ${projectId}`, err);
-    }
-  };
-
-  const loadProjects = () => {
-    listProjects()
-      .then((list) => {
-        setProjects(list);
-        if (list[0]) setSelectedId(list[0].id);
-        list.filter((p) => p.status === "indexing").forEach((p) => watchIngest(p.id));
-        list.forEach((p) => restoreChatSession(p.id));
-      })
-      .catch((err) => console.error("Failed to load projects", err));
-  };
-
-  useEffect(() => {
-    return () => Object.values(cancelPollers.current).forEach((cancel) => cancel && cancel());
-  }, []);
-
-  const selected = projects.find((p) => p.id === selectedId) || null;
-
-  const updateProject = useCallback((id, patch) => {
-    setProjects((prev) => prev.map((p) => (p.id === id ? { ...p, ...(typeof patch === "function" ? patch(p) : patch) } : p)));
-  }, []);
-
-  const watchIngest = (id) => {
-    const cancel = pollIngestStatus(id, (status) => {
-      updateProject(id, status);
-    });
-    cancelPollers.current[id] = cancel;
-  };
-
-  const createProject = async (url, token = "") => {
-    setNewOpen(false);
-    try {
-      const project = await startIngest(url, token);
-      setProjects((prev) => [project, ...prev]);
-      setSelectedId(project.id);
-      watchIngest(project.id);
-    } catch (err) {
-      console.error("Failed to start ingest", err);
-    }
-  };
-
-  const deleteProjectHandler = async (id) => {
-    try {
-      await apiDeleteProject(id);
-    } catch (err) {
-      console.error("Failed to delete project", err);
-    }
-    if (cancelPollers.current[id]) {
-      cancelPollers.current[id]();
-      delete cancelPollers.current[id];
-    }
-    localStorage.removeItem(_chatSessionKey(id));
-    setProjects((prev) => {
-      const next = prev.filter((p) => p.id !== id);
-      setSelectedId((curr) => (curr === id ? (next[0] ? next[0].id : null) : curr));
-      return next;
-    });
-  };
-
-  const refreshProjectData = async () => {
+  const [view, setView] = useState("overview");
+  const [connectOpen, setConnectOpen] = useState(false);
+  const [connecting, setConnecting] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [error, setError] = useState("");
+  const pollers = useRef({});
+  const activeRequest = useRef(null);
+  useEffect(() => () => activeRequest.current?.abort(), []);
+  const selected = projects.find(p => p.id === selectedId);
+  const toggleTheme = () => setTheme(t => t === "dark" ? "light" : "dark");
+  useEffect(() => { localStorage.setItem("analyzer-theme", theme); }, [theme]);
+  useEffect(() => { checkAuth().then(setAuth).catch(error => setAuthError(error.message)); }, []);
+  useEffect(() => { const expired = () => { setAuth(a => ({ ...a, authenticated: false, user: null })); setError(""); }; window.addEventListener("unauthorized", expired); return () => window.removeEventListener("unauthorized", expired); }, []);
+  const updateProject = useCallback((id, patch) => setProjects(previous => previous.map(p => p.id === id ? { ...p, ...(typeof patch === "function" ? patch(p) : patch) } : p)), []);
+  const loadProjects = useCallback(async () => {
     try {
       const list = await listProjects();
-      setProjects((prev) => 
-        prev.map(p => {
-          const fresh = list.find(l => l.id === p.id);
-          return fresh ? { ...fresh, messages: p.messages } : p;
-        })
-      );
-      // Also keep reportProject in sync so the modal's project.vulnerabilities
-      // prop is always current (enables stale-report reconciliation on re-open).
-      setReportProject((prev) => {
-        if (!prev) return prev;
-        const fresh = list.find(l => l.id === prev.id);
-        return fresh ? { ...fresh, messages: prev.messages } : prev;
-      });
-    } catch(err) {
-      console.error("Failed to refresh project data", err);
-    }
-  };
-
-  const askQuestion = async (projectId, question) => {
-    // 1. Get current session ID from project state
-    const project = projects.find(p => p.id === projectId);
-    const sessionId = project?.sessionId;
-
-    updateProject(projectId, (p) => ({
-      messages: [...p.messages, { role: "user", text: question }, { role: "assistant", pending: true }],
-    }));
-    try {
-      const { answer, sources, sessionId: returnedSessionId, evaluate_fix_payloads } = await apiAskQuestion(projectId, question, sessionId);
-      if (returnedSessionId) {
-        localStorage.setItem(_chatSessionKey(projectId), returnedSessionId);
+      setProjects(previous => list.map(p => ({...p, messages: previous.find(old => old.id === p.id)?.messages || p.messages || []})));
+      setError("");
+      for (const project of list) {
+        const sessionId = localStorage.getItem(`chat_session_${project.id}`);
+        if (sessionId) {
+          try { const data = await getChatHistory(project.id, sessionId); updateProject(project.id, current => ({ sessionId, messages: current.messages?.length ? current.messages : data.messages || [] })); } catch { /* Existing conversations can still open if history is unavailable. */ }
+        }
       }
-      updateProject(projectId, (p) => {
-        const msgs = [...p.messages];
-        msgs[msgs.length - 1] = { role: "assistant", text: answer, sources: sources || [], evaluate_fix_payloads };
-        return { messages: msgs, sessionId: returnedSessionId || p.sessionId };
-      });
-    } catch (err) {
-      updateProject(projectId, (p) => {
-        const msgs = [...p.messages];
-        msgs[msgs.length - 1] = { role: "assistant", text: `Error: ${err.message}`, sources: [] };
-        return { messages: msgs };
-      });
-    }
+    } catch (error) { setError(error.message); }
+  }, [updateProject]);
+  useEffect(() => { if (auth?.authenticated) { const refresh = () => { if (!activeRequest.current) loadProjects(); }; refresh(); window.addEventListener("focus", refresh); const retry = setTimeout(refresh, 1500); return () => { window.removeEventListener("focus", refresh); clearTimeout(retry); }; } else { Object.values(pollers.current).forEach(cancel => cancel()); pollers.current = {}; setProjects([]); } }, [auth?.authenticated, loadProjects]);
+  useEffect(() => {
+    projects.filter(p => p.status === "indexing").forEach(p => {
+      if (!pollers.current[p.id]) pollers.current[p.id] = pollIngestStatus(p.id, update => { updateProject(p.id, update); if (update.status !== "indexing") { delete pollers.current[p.id]; if (update.status === "ready") loadProjects(); } });
+    });
+  }, [projects, updateProject, loadProjects]);
+  useEffect(() => () => Object.values(pollers.current).forEach(cancel => cancel()), []);
+  const openProject = (id, next = "chat") => { setSelectedId(id); setView(next); setSidebarOpen(false); };
+  const create = async (url, token) => {
+    if (connecting) return;
+    setConnecting(true); setError("");
+    try { const project = await startIngest(url, token); setProjects(p => [{ ...project, messages: [] }, ...p]); openProject(project.id); setConnectOpen(false); } catch (error) { setError(error.message); } finally { setConnecting(false); }
   };
-
-  const addMessage = (projectId, role, text) => {
-    updateProject(projectId, (p) => ({
-      messages: [...p.messages, { role, text, sources: [] }],
-    }));
+  const remove = async (id) => {
+    if (!window.confirm("Remove this repository and its local index from this workspace?")) return;
+    try { await deleteProject(id); pollers.current[id]?.(); delete pollers.current[id]; localStorage.removeItem(`chat_session_${id}`); setProjects(p => p.filter(project => project.id !== id)); setView("overview"); setSelectedId(null); } catch (error) { setError(error.message); }
   };
+  const send = async (id, question) => {
+    if (activeRequest.current) return;
+    const controller = new AbortController();
+    activeRequest.current = controller;
+    const project = projects.find(p => p.id === id);
+    updateProject(id, p => ({ messages: [...(p.messages || []), { role: "user", text: question }, { role: "assistant", text: "", pending: true }] }));
+    try {
+      await streamQuestion(id, question, project?.sessionId, event => {
+        if (event.sessionId) { localStorage.setItem(`chat_session_${id}`, event.sessionId); updateProject(id, {sessionId:event.sessionId}); }
+        if (event.type === "delta") updateProject(id, p => { const messages=[...p.messages]; messages[messages.length-1]={...messages[messages.length-1],text:(messages[messages.length-1].text || "")+event.text,streaming:true}; return {messages}; });
+        if (event.type === "done") updateProject(id, p => ({ messages:[...p.messages.slice(0,-1),{role:"assistant",text:event.answer,sources:event.sources || [],evaluate_fix_payloads:event.evaluate_fix_payloads}] }));
+      }, controller.signal);
+    } catch (error) {
+      updateProject(id, p => { const last=p.messages[p.messages.length-1]; return { messages:[...p.messages.slice(0,-1),{...last,pending:false,streaming:false,stopped:error.name === "AbortError",error:error.name !== "AbortError",text:error.name === "AbortError" ? last.text || "Response stopped." : last.text ? `${last.text}\n\nResponse interrupted: ${error.message}` : error.message}] }; });
+    } finally { if (activeRequest.current === controller) activeRequest.current=null; }
+  };
+  const signOut = async () => { activeRequest.current?.abort(); try { await logout(); setAuth(a => ({ ...a, authenticated: false, user: null })); setSelectedId(null); setView("overview"); } catch (error) { setError(error.message); } };
 
+  if (!auth) return <div className="app boot-screen" data-theme={theme}><img src="/analyzer.svg" alt="Source"/>{authError ? <><p role="alert">{authError}</p><button className="button button-black" onClick={() => window.location.reload()}>Try again</button></> : <p role="status">Opening your workspace…</p>}</div>;
+  if (!auth.authenticated) return <div className="app marketing-app" data-theme={theme}><LandingPage setupRequired={auth.setup_required} onAuthenticated={user => { setAuth({ authenticated: true, setup_required: false, user }); setView("overview"); }} theme={theme} toggleTheme={toggleTheme}/></div>;
 
-
-  return (
-    <div className="app" data-theme={theme}>
-      <header className="topbar">
-        <div className="brand">
-          <img src={starkLogo} alt="Stark Digital" className="brand-logo" />
-          <div className="brand-text">
-            <span className="brand-name">Stark Digital</span>
-            <span className="brand-product">Source Code Analyzer</span>
-          </div>
-        </div>
-        <div className="topbar-stats">
-          <span>{projects.length} repos</span>
-        </div>
-        
-        <div style={{ display: 'flex', alignItems: 'center', gap: '16px', marginLeft: 'auto' }}>
-          <button
-            className="theme-toggle"
-            onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
-            aria-label="Toggle theme"
-          >
-            <span className="theme-toggle-label">{theme === "dark" ? "Dark" : "Light"}</span>
-            <span className="theme-toggle-track">
-              <span className="theme-toggle-thumb" />
-            </span>
-          </button>
-        </div>
-      </header>
-
-      <div className="body">
-        <aside className={`sidebar ${sidebarOpen ? "open" : "collapsed"}`}>
-          <div className="sidebar-header">
-            <button 
-              className="sidebar-toggle-btn" 
-              onClick={() => setSidebarOpen(!sidebarOpen)}
-              title={sidebarOpen ? "Collapse Sidebar" : "Expand Sidebar"}
-            >
-              <Icon.Chevron className={sidebarOpen ? "left" : "right"} />
-            </button>
-          </div>
-
-          <div className="sidebar-content">
-            <button className="new-project-toggle" onClick={() => setNewOpen((v) => !v)}>
-              <Icon.Plus />
-              New project
-              <Icon.Chevron className={`chev ${newOpen ? "up" : ""}`} />
-            </button>
-
-            <NewProjectPanel open={newOpen} onClose={() => setNewOpen(false)} onCreate={createProject} />
-
-            <div className="project-list">
-              <div className="project-list-label">Repositories</div>
-              {projects.map((p) => (
-                <ProjectCard 
-                  key={p.id} 
-                  project={p} 
-                  active={p.id === selectedId} 
-                  onSelect={setSelectedId} 
-                  onDelete={deleteProjectHandler} 
-                  onViewReport={setReportProject}
-                />
-              ))}
-            </div>
-          </div>
-        </aside>
-
-        <main className="main">
-          {!selected && <EmptyState onOpenNew={() => setNewOpen(true)} />}
-          {selected && selected.status === "indexing" && (
-            <div className="indexing-view">
-              <div className="empty-eyebrow">INDEXING · {selected.name}</div>
-              <h2 className="indexing-title">Turning a repository into searchable vectors</h2>
-              <PipelineRail stageIndex={selected.stageIndex} embedProgress={selected.embedProgress} />
-              <p className="indexing-note">
-                Shallow clone → collect .py files → chunk by function/class → embed → persist to ChromaDB.
-                This repo will stay indexed on disk once complete.
-              </p>
-            </div>
-          )}
-          {selected && selected.status === "ready" && <ChatPanel project={selected} onAsk={askQuestion} onViewReport={() => setReportProject(selected)} onDelete={deleteProjectHandler} onRefresh={refreshProjectData} onAddMessage={addMessage} />}
-          {selected && selected.status === "error" && (
-            <div className="indexing-view" style={{ textAlign: "center" }}>
-              <div className="empty-eyebrow" style={{ color: "var(--status-error)" }}>FAILED · {selected.name}</div>
-              <h2 className="indexing-title">Indexing failed</h2>
-              <p className="indexing-note" style={{ color: "var(--status-error)" }}>
-                {selected.error || "An unknown error occurred during indexing."}
-              </p>
-              <button
-                className="btn-accent"
-                style={{ marginTop: "24px", background: "var(--status-error)" }}
-                onClick={() => {
-                  if (window.confirm(`Are you sure you want to delete ${selected.name}?`)) {
-                    deleteProjectHandler(selected.id);
-                  }
-                }}
-              >
-                Delete Repository
-              </button>
-            </div>
-          )}
-
-        </main>
-      </div>
-
-      {reportProject && (
-        <VulnerabilityModal 
-          project={reportProject} 
-          onClose={() => setReportProject(null)} 
-          onRefresh={refreshProjectData}
-          onAddMessage={addMessage}
-        />
-      )}
-    </div>
-  );
+  return <div className="app studio-app" data-theme={theme}><header className="studio-header"><button className="icon-button mobile-menu" aria-label="Toggle workspace navigation" aria-expanded={sidebarOpen} onClick={() => setSidebarOpen(!sidebarOpen)}><Icon.Menu /></button><Brand onClick={() => setView("overview")}/><div className="header-breadcrumb">Workspace <Icon.Chevron /><span>{view === "overview" ? "Overview" : selected?.name || "Repository"}</span></div><div className="header-actions"><span className="local-label">Personal workspace</span><button className="icon-button" aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`} onClick={toggleTheme}>{theme === "dark" ? <Icon.Sun/> : <Icon.Moon/>}</button><span className="avatar" title={auth.user.name}>{auth.user.name.slice(0, 1).toUpperCase()}</span></div></header><div className="studio-body"><aside className={`studio-sidebar ${sidebarOpen ? "is-open" : ""}`}><div className="sidebar-top"><span className="eyebrow">WORKSPACE</span><button className={`nav-item ${view === "overview" ? "active" : ""}`} onClick={() => {setView("overview");setSidebarOpen(false);}}><Icon.Grid/> Overview</button><button className="nav-connect" onClick={() => {setConnectOpen(true);setSidebarOpen(false);}}><Icon.Plus/> Connect repository</button><div className="sidebar-repo-heading"><span>Repositories</span><span>{projects.length}</span></div><div className="sidebar-projects">{projects.map(p => <button className={`sidebar-project ${selectedId === p.id && view !== "overview" ? "selected" : ""}`} key={p.id} onClick={() => openProject(p.id)}><Icon.Repo/><span>{p.name}<small>{p.status === "ready" ? `${p.files || 0} source files` : p.status === "error" ? "Needs attention" : "Indexing in progress"}</small></span>{p.status === "indexing" && <i className="tiny-spinner"/>}</button>)}{!projects.length && <p className="sidebar-empty-copy">Your next discovery starts with a repository.</p>}</div>{selected && <div className="sidebar-project-nav"><span className="eyebrow">IN THIS REPOSITORY</span><button className={`nav-item ${view === "chat" ? "active" : ""}`} onClick={() => openProject(selected.id)}><Icon.Code/> Conversation</button><button className={`nav-item ${view === "report" ? "active" : ""}`} onClick={() => openProject(selected.id, "report")}><Icon.Shield/> Security report</button></div>}</div><div className="sidebar-account"><span className="avatar">{auth.user.name.slice(0,1).toUpperCase()}</span><div><strong>{auth.user.name}</strong><span>Workspace owner</span></div><button className="icon-button" title="Log out" aria-label="Log out" onClick={signOut}><Icon.LogOut/></button></div></aside>{sidebarOpen && <button className="sidebar-scrim" aria-label="Close navigation" onClick={() => setSidebarOpen(false)}/>}<main className={`studio-main ${view === "chat" && selected?.status === "ready" ? "conversation-main" : ""}`}>{error && <div className="notice danger" role="alert"><span>{error}</span><button className="icon-button" aria-label="Dismiss error" onClick={() => setError("")}>×</button></div>}{view === "overview" || !selected ? <Dashboard projects={projects} user={auth.user} openProject={openProject} openConnect={() => setConnectOpen(true)} openReport={id => openProject(id,"report")}/> : view === "report" ? <ReportView project={selected} onClose={() => setView("chat")} onRefresh={loadProjects}/> : selected.status === "indexing" ? <IndexingView project={selected}/> : selected.status === "error" ? <section className="error-state"><span className="feature-icon"><Icon.Repo/></span><span className="eyebrow">REPOSITORY SETUP</span><h1>Something needs a closer look.</h1><p role="alert">{selected.error || "Repository setup could not complete."}</p><div className="hero-actions"><button className="button button-red" onClick={async () => {try {const recovered=await retryIngest(selected.id);updateProject(selected.id,recovered);setError("");}catch(error){setError(error.message);}}}>Retry setup</button><button className="button button-black" onClick={() => setView("report")}>View scan status</button><button className="button button-subtle" onClick={() => remove(selected.id)}>Remove repository</button></div></section> : <ChatPanel key={selected.id} project={selected} onAsk={send} onStop={() => activeRequest.current?.abort()} onViewReport={() => setView("report")} onDelete={() => remove(selected.id)} onRefresh={loadProjects}/>}</main></div>{connectOpen && <Dialog title="Connect a repository" onClose={() => !connecting && setConnectOpen(false)} className="connect-dialog"><span className="feature-icon"><Icon.Repo/></span><span className="eyebrow">BRING YOUR CODE INTO FOCUS</span><h2>Connect a repository.</h2><p>Paste a GitHub URL. We’ll prepare its index and run a security scan.</p>{error && <p role="alert" className="form-error">{error}</p>}<NewProjectPanel open={!connecting} onClose={() => setConnectOpen(false)} onCreate={create}/>{connecting && <p role="status">Connecting your repository…</p>}</Dialog>}</div>;
 }

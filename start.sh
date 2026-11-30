@@ -12,11 +12,8 @@ cd backend
 if [ ! -d ".venv" ]; then
     echo "Creating virtual environment..."
     python3 -m venv .venv
-    source .venv/bin/activate
     echo "Installing backend dependencies (first time only)..."
-    pip install -r requirements.txt
-else
-    source .venv/bin/activate
+    .venv/bin/python -m pip install -r requirements.txt
 fi
 cd ..
 
@@ -32,4 +29,4 @@ cd ..
 echo "[3/3] Starting backend server..."
 cd backend
 echo "The app will be accessible at http://localhost:$PORT"
-python3 app.py
+.venv/bin/python app.py

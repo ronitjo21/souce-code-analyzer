@@ -2,7 +2,18 @@ import React from "react";
 
 /* ---------------------------- icon set (inline) --------------------------- */
 
+const Outline = ({ children, ...props }) => <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...props}>{children}</svg>;
+
 const Icon = {
+  LogOut: (p) => <Outline {...p}><path d="M9 4H4v16h5m5-12 4 4-4 4m-5-4h11" /></Outline>,
+  Search: (p) => <Outline {...p}><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></Outline>,
+  Code: (p) => <Outline {...p}><path d="m8 7-5 5 5 5m8-10 5 5-5 5m-3-14-2 18" /></Outline>,
+  Shield: (p) => <Outline {...p}><path d="M12 3 4 6v6c0 4 8 9 8 9s8-5 8-9V6Z" /><path d="m8 12 3 3 5-6" /></Outline>,
+  Sparkles: (p) => <Outline {...p}><path d="m12 3 2.4 6.6L21 12l-6.6 2.4L12 21l-2.4-6.6L3 12l6.6-2.4ZM20 2v4m-2-2h4" /></Outline>,
+  Grid: (p) => <Outline {...p}><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></Outline>,
+  Menu: (p) => <Outline {...p}><path d="M4 6h16M4 12h16M4 18h16" /></Outline>,
+  Moon: (p) => <Outline {...p}><path d="M20.5 13A8.5 8.5 0 0 1 11 3.5 8.5 8.5 0 1 0 20.5 13Z" /></Outline>,
+  Sun: (p) => <Outline {...p}><circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" /></Outline>,
   Plus: (p) => (
     <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" {...p}>
       <path d="M12 5v14M5 12h14" />

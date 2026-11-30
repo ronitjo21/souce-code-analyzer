@@ -22,31 +22,84 @@ from src.vectorstore import list_projects
 app = Flask(__name__, static_folder="static", static_url_path="")
 app.secret_key = config.SECRET_KEY
 
+app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax", PERMANENT_SESSION_LIFETIME=28800, MAX_CONTENT_LENGTH=4 * 1024 * 1024)
+
 def auth_required(f):
     @wraps(f)
     def decorated(*args, **kwargs):
+        if session.get("user_id") != 1:
+            return jsonify({"error": "Sign in to your workspace to continue."}), 401
         return f(*args, **kwargs)
     return decorated
 
+@app.before_request
+def check_write_origin():
+    from urllib.parse import urlsplit
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"} and request.headers.get("Origin"):
+        origin = urlsplit(request.headers["Origin"])
+        if origin.netloc != request.host or origin.scheme not in {"http", "https"}:
+            return jsonify({"error": "Cross-origin writes are not allowed."}), 403
+
+@app.post("/api/setup")
+def setup_workspace():
+    from src.auth import create_owner, owner
+    if owner():
+        return jsonify({"error": "This workspace already has an owner. Sign in instead."}), 409
+    body = request.get_json(silent=True) or {}
+    try:
+        user = create_owner(body.get("name", ""), body.get("email", ""), body.get("password", ""))
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 400
+    session.clear()
+    session["user_id"] = user["id"]
+    session.permanent = True
+    return jsonify({"user": user, "authenticated": True}), 201
+
 @app.post("/api/login")
 def login():
-    body = request.get_json(force=True)
-    password = (body or {}).get("password", "")
-    if password == config.ADMIN_PASSWORD:
-        session['authenticated'] = True
-        return jsonify({"ok": True})
-    return jsonify({"error": "Invalid password"}), 401
+    from src.auth import verify
+    body = request.get_json(silent=True) or {}
+    user, limited = verify(body.get("email", ""), body.get("password", ""), request.remote_addr or "local")
+    if limited:
+        return jsonify({"error": "Too many attempts. Try again in five minutes."}), 429
+    if not user:
+        return jsonify({"error": "The email or password is incorrect."}), 401
+    session.clear()
+    session["user_id"] = user["id"]
+    session.permanent = True
+    return jsonify({"user": user, "authenticated": True})
 
 @app.post("/api/logout")
 def logout():
-    session.pop('authenticated', None)
+    session.clear()
     return jsonify({"ok": True})
 
 @app.get("/api/check_auth")
 def check_auth():
-    return jsonify({"authenticated": session.get('authenticated', False)})
+    from src.auth import owner
+    user = owner()
+    authenticated = bool(user and session.get("user_id") == user["id"])
+    return jsonify({"authenticated": authenticated, "setup_required": user is None, "user": user if authenticated else None})
 
+@app.errorhandler(RuntimeError)
+def service_unavailable(error):
+    return jsonify({"error": str(error)}), 503
 
+@app.get("/api/services")
+@auth_required
+def service_status():
+    import requests
+    import shutil
+    sonar = {"status": "unavailable", "message": "SonarQube is not running. Start the local SonarQube service to enable quality scans."}
+    try:
+        response = requests.get("http://127.0.0.1:9000/api/system/status", timeout=2)
+        if response.ok and response.json().get("status") == "UP":
+            from src.sonarqube import _setting
+            sonar = {"status": "ready", "message": "The SonarQube server is available."} if _setting("SONAR_TOKEN") else {"status": "not_configured", "message": "SonarQube is running; its scanner connection is being configured."}
+    except requests.RequestException:
+        if not shutil.which("docker"):
+            sonar["message"] = "Docker and SonarQube are not available yet. Quality scanning is separate from the Semgrep security report."
+    return jsonify({"sonarqube": sonar, "model": {"name": config.CLOUD_MODEL}, "database": {"name": "ChromaDB", "storage": "local"}})
 
 @app.get("/projects")
 @auth_required
@@ -59,6 +112,8 @@ def projects():
     with _lock:
         mem = dict(_projects)  # snapshot
     if mem:
+        db_ids = {p.get("id") for p in db_list}
+        db_list.extend(p for pid, p in mem.items() if pid not in db_ids)
         merged = []
         for p in db_list:
             pid = p.get("id")
@@ -92,12 +147,26 @@ def ingest_status(project_id):
     return jsonify(status)
 
 
+@app.post("/ingest/<project_id>/retry")
+@auth_required
+def retry_ingest(project_id):
+    from src.ingestion import resume_project
+    try:
+        return jsonify(resume_project(project_id, (request.get_json(silent=True) or {}).get("token", "")))
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 400
+
 @app.post("/projects/<project_id>/quality-scan")
 @auth_required
 def trigger_quality_scan(project_id):
     from src.sonarqube import start_quality_scan
-    start_quality_scan(project_id)
-    return jsonify({"status": "queued"})
+    try:
+        start_quality_scan(project_id)
+        return jsonify({"status": "queued"})
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 400
+    except Exception as error:
+        return jsonify({"error": str(error)}), 503
 
 
 @app.post("/projects/<project_id>/quality-scan/cancel")
@@ -114,7 +183,7 @@ def get_quality_scan_status(project_id):
     from src.memory import get_quality_metrics
     metrics = get_quality_metrics(project_id)
     if not metrics:
-        return jsonify({"status": "not_started"}), 404
+        return jsonify({"status": "not_started"})
     return jsonify(metrics)
 
 
@@ -141,6 +210,55 @@ def chat():
     return jsonify(result)
 
 
+@app.post("/chat/stream")
+@auth_required
+def stream_chat():
+    import json
+    import queue
+    import re
+    import threading
+    import uuid
+    from flask import Response, stream_with_context
+    body = request.get_json(silent=True) or {}
+    project_id = str(body.get("projectId", ""))
+    question = str(body.get("question", "")).strip()
+    session_id = str(body.get("sessionId") or uuid.uuid4().hex)
+    if not question or len(question) > 20000 or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", project_id) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", session_id):
+        return jsonify({"error": "A valid repository, conversation, and question are required."}), 400
+    events = queue.Queue()
+    cancelled = threading.Event()
+    def token(text):
+        if cancelled.is_set():
+            raise InterruptedError("Response stopped.")
+        events.put({"type": "delta", "text": text})
+    def work():
+        try:
+            result = answer_question(project_id, question, session_id, token_callback=token)
+            events.put({"type": "done", **result, "sessionId": session_id})
+        except InterruptedError:
+            pass
+        except Exception as error:
+            events.put({"type": "error", "message": str(error)})
+        finally:
+            events.put(None)
+    def generate():
+        yield "data: " + json.dumps({"type": "session", "sessionId": session_id}) + "\n\n"
+        threading.Thread(target=work, daemon=True).start()
+        try:
+            while True:
+                try:
+                    event = events.get(timeout=2)
+                except queue.Empty:
+                    yield ": keep-alive\n\n"
+                    continue
+                if event is None:
+                    break
+                yield "data: " + json.dumps(event) + "\n\n"
+        finally:
+            cancelled.set()
+    return Response(stream_with_context(generate()), mimetype="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
 @app.get("/projects/<project_id>/chat_history")
 @auth_required
 def get_chat_history(project_id):
@@ -155,16 +273,11 @@ def get_chat_history(project_id):
 @app.get("/projects/<project_id>/vulnerabilities")
 @auth_required
 def get_vulnerabilities(project_id):
-    import os
-    import json
-    report_path = os.path.join(config.REPORTS_DIR, f"{project_id}.json")
-    if not os.path.exists(report_path):
-        return jsonify({"results": []})
+    from src.reporting import load_report
     try:
-        with open(report_path, "r", encoding="utf-8") as f:
-            return jsonify(json.load(f))
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        return jsonify(load_report(project_id))
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 400
 
 
 # ── Language detection from file extension ──────────────────────────────────────
@@ -284,109 +397,31 @@ def get_file_content(project_id):
 @auth_required
 def generate_vuln_report(project_id):
     from src.chain import generate_vulnerability_report
-    body = request.get_json(force=True)
-    finding = (body or {}).get("finding")
-    if not finding:
-        return jsonify({"error": "finding is required"}), 400
+    from src.reporting import canonical_finding
+    body = request.get_json(silent=True) or {}
     try:
-        report = generate_vulnerability_report(project_id, finding)
-        return jsonify({"report": report})
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
-
+        finding = canonical_finding(project_id, body.get("finding") or {})
+        return jsonify({"report": generate_vulnerability_report(project_id, finding), "kind": "ai_interpretation", "review_required": True})
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 400
 
 @app.post("/projects/<project_id>/vulnerabilities/autofix")
 @auth_required
 def auto_fix_vulnerability(project_id):
-    from src.chain import apply_auto_fix
-    import os
-    import json
-    
-    body = request.get_json(force=True)
-    finding = (body or {}).get("finding")
-    if not finding:
-        return jsonify({"error": "finding is required"}), 400
-    try:
-        result = apply_auto_fix(project_id, finding)
-        
-        # Remove the finding from the report.json to keep it in sync
-        report_path = os.path.join(config.REPORTS_DIR, f"{project_id}.json")
-        if os.path.exists(report_path):
-            with open(report_path, "r", encoding="utf-8") as f:
-                report_data = json.load(f)
-            
-            if "results" in report_data:
-                original_len = len(report_data["results"])
-                # Coerce line numbers to int on both sides so that a frontend-
-                # sent float (e.g. 42.0) cannot silently miss an int (42).
-                finding_line = int(finding.get("start", {}).get("line") or 0)
-                finding_msg  = finding.get("extra", {}).get("message", "")
-                finding_path = finding.get("path", "")
-
-                # Partition: collect matched (to archive) vs remaining
-                from datetime import datetime as _dt
-                matched, remaining = [], []
-                for r in report_data["results"]:
-                    if (
-                        r.get("path") == finding_path
-                        and int(r.get("start", {}).get("line") or 0) == finding_line
-                        and r.get("extra", {}).get("message", "") == finding_msg
-                    ):
-                        matched.append({**r, "fixed_at": _dt.utcnow().isoformat() + "Z"})
-                    else:
-                        remaining.append(r)
-
-                report_data["results"] = remaining
-                report_data.setdefault("fixed", []).extend(matched)
-
-                # If we actually removed something, save it back
-                if len(remaining) < original_len:
-                    with open(report_path, "w", encoding="utf-8") as f:
-                        json.dump(report_data, f, indent=2)
-
-                    # Update in-memory counts and db so badges update immediately
-                    counts = {"high": 0, "medium": 0, "low": 0}
-                    for res in report_data["results"]:
-                        sev = res.get("extra", {}).get("severity", "").lower()
-                        if sev in ("error", "high"): counts["high"] += 1
-                        elif sev in ("warning", "medium"): counts["medium"] += 1
-                        else: counts["low"] += 1
-
-                    from src.ingestion import _projects, _lock
-                    from src.vectorstore import upsert_project_meta, get_project_meta
-                    with _lock:
-                        if project_id in _projects:
-                            _projects[project_id]["vulnerabilities"] = counts
-                            upsert_project_meta(project_id, {**_projects[project_id]})
-                        else:
-                            # Project not in memory (e.g. after server restart) —
-                            # load from ChromaDB, patch counts, write back.
-                            stored = get_project_meta(project_id) or {}
-                            stored["vulnerabilities"] = counts
-                            upsert_project_meta(project_id, stored)
-                            
-                    # Inject the fix into the chat history so the LLM remembers!
-                    from src.chain import _append_history
-                    fix_desc = finding.get("extra", {}).get("message", "")
-                    _append_history(project_id, {
-                        "role": "assistant",
-                        "text": f"**✨ Fix Applied:** Fixed `{finding.get('path', 'unknown file')}` ({fix_desc}).\nDetails: {result.get('message', '')}"
-                    })
-
-        return jsonify(result)
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+    return jsonify({"error": "Generate a proposed change and review it before applying. Direct autofix is disabled."}), 409
 
 
 @app.post("/projects/<project_id>/vulnerabilities/evaluate_fix")
 @auth_required
 def evaluate_fix(project_id):
     from src.chain import evaluate_auto_fix
+    from src.reporting import canonical_finding
     body = request.get_json(force=True)
     finding = (body or {}).get("finding")
     if not finding:
         return jsonify({"error": "finding is required"}), 400
     try:
+        finding = canonical_finding(project_id, finding)
         result = evaluate_auto_fix(project_id, finding)
         if "error" in result:
             return jsonify(result), 200  # Return 200 so the frontend can display the error gracefully
@@ -398,119 +433,36 @@ def evaluate_fix(project_id):
 @app.post("/projects/<project_id>/vulnerabilities/apply_evaluated_fix")
 @auth_required
 def apply_evaluated_fix(project_id):
-    import os
     import json
-    import sys
-    
-    body = request.get_json(force=True)
-    finding = (body or {}).get("finding")
-    fixed_content = (body or {}).get("fixed_content")
-    
-    if not finding or not fixed_content:
-        return jsonify({"error": "finding and fixed_content are required"}), 400
-        
-    file_path = finding.get("path", "")
-    if not file_path:
-        return jsonify({"error": "Finding does not contain a file path."}), 400
-
-    full_path = os.path.join(config.REPOS_DIR, project_id, file_path)
-    # Path traversal guard
-    if not os.path.normpath(full_path).startswith(os.path.realpath(os.path.join(config.REPOS_DIR, project_id))):
-        return jsonify({"error": "Invalid file path"}), 400
-
-    if not os.path.exists(full_path):
-        return jsonify({"error": f"File not found on disk: {file_path}"}), 400
-
-    # ── Write the fixed content to disk ─────────────────────────────────────
+    import uuid
+    from pathlib import Path
+    from datetime import datetime, timezone
+    from src.reporting import canonical_finding, load_report, report_path, source_path, signature
+    body = request.get_json(silent=True) or {}
+    content = body.get("fixed_content")
+    if not isinstance(content, str) or not content.strip():
+        return jsonify({"error": "A complete replacement file is required."}), 400
     try:
-        with open(full_path, "w", encoding="utf-8") as fh:
-            fh.write(fixed_content)
-    except OSError as write_err:
-        print(
-            f"[apply_fix ERROR] Failed to write fix to '{full_path}': {write_err}",
-            file=sys.stderr, flush=True
-        )
-        return jsonify({"error": f"Could not write fix to file '{file_path}': {write_err}"}), 500
-
-    removed_from_report = False
-    try:
-        # ── Remove the finding from report.json to keep it in sync ──────────
-        report_path = os.path.join(config.REPORTS_DIR, f"{project_id}.json")
-        if os.path.exists(report_path):
-            with open(report_path, "r", encoding="utf-8") as fh:
-                report_data = json.load(fh)
-
-            if "results" in report_data:
-                original_len = len(report_data["results"])
-                # Coerce line numbers to int on both sides so that a frontend-
-                # sent float (e.g. 42.0) cannot silently miss an int (42).
-                finding_line = int(finding.get("start", {}).get("line") or 0)
-                finding_msg  = finding.get("extra", {}).get("message", "")
-                finding_path = finding.get("path", "")
-
-                from datetime import datetime as _dt
-                matched, remaining = [], []
-                for r in report_data["results"]:
-                    if (
-                        r.get("path") == finding_path
-                        and int(r.get("start", {}).get("line") or 0) == finding_line
-                        and r.get("extra", {}).get("message", "") == finding_msg
-                    ):
-                        matched.append({**r, "fixed_at": _dt.utcnow().isoformat() + "Z"})
-                    else:
-                        remaining.append(r)
-
-                report_data["results"] = remaining
-                report_data.setdefault("fixed", []).extend(matched)
-
-                if len(remaining) < original_len:
-                    removed_from_report = True
-                    with open(report_path, "w", encoding="utf-8") as fh:
-                        json.dump(report_data, fh, indent=2)
-
-                    counts = {"high": 0, "medium": 0, "low": 0}
-                    for res in report_data["results"]:
-                        sev = res.get("extra", {}).get("severity", "").lower()
-                        if sev in ("error", "high"): counts["high"] += 1
-                        elif sev in ("warning", "medium"): counts["medium"] += 1
-                        else: counts["low"] += 1
-
-                    from src.ingestion import _projects, _lock
-                    from src.vectorstore import upsert_project_meta, get_project_meta
-                    with _lock:
-                        if project_id in _projects:
-                            _projects[project_id]["vulnerabilities"] = counts
-                            upsert_project_meta(project_id, {**_projects[project_id]})
-                        else:
-                            # Project not in memory (e.g. after server restart) —
-                            # load from ChromaDB, patch counts, write back.
-                            stored = get_project_meta(project_id) or {}
-                            stored["vulnerabilities"] = counts
-                            upsert_project_meta(project_id, stored)
-
-                    from src.chain import _append_history
-                    fix_desc = finding.get("extra", {}).get("message", "")
-                    _append_history(project_id, {
-                        "role": "assistant",
-                        "text": f"**✨ Fix Applied:** Fixed `{file_path}` ({fix_desc})."
-                    })
-                else:
-                    print(
-                        f"[apply_fix WARN] Finding not matched in report.json "
-                        f"(path={finding_path!r}, line={finding_line}, msg={finding_msg!r}). "
-                        "File was written but report was not updated.",
-                        file=sys.stderr, flush=True
-                    )
-    except Exception as e:
-        # Report update is best-effort; the file fix already succeeded.
-        print(f"[apply_fix WARN] Could not update report.json: {e}", file=sys.stderr, flush=True)
-
-    return jsonify({
-        "status": "success",
-        "file": file_path,
-        "message": "Applied evaluated fix successfully.",
-        "removed_from_report": removed_from_report,
-    })
+        finding = canonical_finding(project_id, body.get("finding") or {})
+        target = source_path(project_id, finding.get("path", ""))
+        original = target.read_text(encoding="utf-8")
+        if content == original:
+            return jsonify({"error": "The proposed change does not change the source file."}), 400
+        backup = Path(config.DATA_DIR) / "backups" / project_id / (uuid.uuid4().hex + ".txt")
+        backup.parent.mkdir(parents=True, exist_ok=True)
+        backup.write_text(original, encoding="utf-8")
+        target.write_text(content, encoding="utf-8")
+        data = load_report(project_id)
+        for entry in data["results"]:
+            if signature(entry) == signature(finding):
+                entry["review_status"] = "fix_applied_pending_rescan"
+                entry["change_applied_at"] = datetime.now(timezone.utc).isoformat()
+        data["scan"]["status"] = "outdated"
+        data["scan"]["message"] = "Source changed after this scan. Run verification to update the findings."
+        report_path(project_id).write_text(json.dumps(data, indent=2), encoding="utf-8")
+        return jsonify({"status": "success", "file": finding["path"], "message": "Change saved locally. Verification scan required.", "verification_required": True, "removed_from_report": False})
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 400
 
 @app.post("/projects/<project_id>/vulnerabilities/rescan")
 @auth_required
@@ -602,7 +554,7 @@ def push_fixes(project_id):
             # Disable terminal prompt so git doesn't hang waiting for credentials
             os.environ["GIT_TERMINAL_PROMPT"] = "0"
             # Push the branch (force push to overwrite old history on that branch)
-            origin.push(branch_name, force=True)
+            origin.push(branch_name)
         finally:
             # Always restore original URL so the token isn't saved permanently
             if token:
@@ -650,4 +602,6 @@ def serve_frontend(path=""):
 
 
 if __name__ == "__main__":
+    from src.ingestion import restore_projects
+    restore_projects()
     app.run(host="0.0.0.0", port=config.PORT, debug=config.DEBUG)

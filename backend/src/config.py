@@ -2,7 +2,7 @@ import os
 from pathlib import Path
 from dotenv import load_dotenv
 
-load_dotenv()
+load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
 PORT = int(os.environ.get("PORT", 5000))
 DEBUG = os.environ.get("FLASK_DEBUG", "1") == "1"

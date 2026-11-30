@@ -21,6 +21,81 @@ _projects = {}  # in-memory status cache; vectorstore.list_projects() is the sou
 _lock = threading.Lock()
 
 
+def _persist_project(project_id):
+    import json
+    from pathlib import Path
+    with _lock:
+        project = dict(_projects.get(project_id) or {})
+    if not project:
+        return
+    allowed = {"id", "name", "url", "status", "stageIndex", "files", "chunks", "embedProgress", "vulnerabilities", "error", "indexedAt"}
+    project = {key: value for key, value in project.items() if key in allowed}
+    folder = Path(config.DATA_DIR) / "jobs"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{project_id}.json"
+    temporary = folder / f"{project_id}.{uuid.uuid4().hex}.tmp"
+    temporary.write_text(json.dumps(project), encoding="utf-8")
+    temporary.replace(path)
+
+
+def resume_project(project_id, token=""):
+    from pathlib import Path
+    from .reporting import report_path
+    report_path(project_id)
+    project = get_status(project_id)
+    if not project:
+        raise ValueError("Repository setup was not found.")
+    with _lock:
+        if _projects.get(project_id, {}).get("status") == "indexing":
+            return dict(_projects[project_id])
+        project = {**project, "status": "indexing", "stageIndex": 1 if (Path(config.REPOS_DIR) / project_id / ".git").exists() else 0}
+        project.pop("error", None)
+        _projects[project_id] = project
+    _persist_project(project_id)
+    threading.Thread(target=_run_pipeline, args=(project_id, project["url"], token), daemon=True).start()
+    return project
+
+
+def restore_projects():
+    """Restore setup progress and recover a cloned repository interrupted by restart."""
+    import json
+    from pathlib import Path
+    from urllib.parse import urlsplit, urlunsplit
+    from git import Repo
+    from .vectorstore import list_projects
+    known = {entry["id"]: entry for entry in list_projects()}
+    jobs = Path(config.DATA_DIR) / "jobs"
+    if jobs.exists():
+        for path in jobs.glob("*.json"):
+            try:
+                entry = json.loads(path.read_text())
+                if entry.get("id"):
+                    known[entry["id"]] = entry
+            except (ValueError, OSError):
+                continue
+    repos = Path(config.REPOS_DIR)
+    if repos.exists():
+        for folder in repos.iterdir():
+            if folder.name in known or not (folder / ".git").exists():
+                continue
+            try:
+                url = Repo(folder).remotes.origin.url
+                parsed = urlsplit(url)
+                if parsed.scheme not in {"http", "https"}:
+                    continue
+                clean = urlunsplit((parsed.scheme, parsed.hostname or "github.com", parsed.path, "", ""))
+                known[folder.name] = {"id":folder.name,"url":clean,"name":_repo_name_from_url(clean),"status":"indexing","stageIndex":1,"files":0,"chunks":0,"indexedAt":None}
+            except Exception:
+                continue
+    for project_id, entry in known.items():
+        with _lock:
+            _projects[project_id] = entry
+        _persist_project(project_id)
+        if entry.get("status") == "indexing":
+            threading.Thread(target=_run_pipeline, args=(project_id, entry["url"], ""), daemon=True).start()
+
+
+
 def _repo_name_from_url(url: str) -> str:
     clean = url.rstrip("/").removesuffix(".git")
     return clean.split("/")[-1] or "repository"
@@ -42,6 +117,7 @@ def start_ingest(url: str, token: str = "") -> dict:
     with _lock:
         _projects[project_id] = project
 
+    _persist_project(project_id)
     thread = threading.Thread(target=_run_pipeline, args=(project_id, url, token), daemon=True)
     thread.start()
     return project
@@ -60,34 +136,58 @@ def delete_project(project_id: str):
         _projects.pop(project_id, None)
     delete_collection(project_id)
     shutil.rmtree(f"{config.REPOS_DIR}/{project_id}", ignore_errors=True)
+    from pathlib import Path
+    (Path(config.DATA_DIR) / "jobs" / f"{project_id}.json").unlink(missing_ok=True)
 
 
 def _set_stage(project_id: str, stage_index: int):
     with _lock:
         if project_id in _projects:
             _projects[project_id]["stageIndex"] = stage_index
+    _persist_project(project_id)
 
 
 def _run_semgrep(project_id: str, repo_path: str) -> dict:
     """Runs Semgrep on the cloned repo, saves JSON report, returns severity counts."""
     import subprocess
+    import sys
     import json
     import os
     
     os.makedirs(config.REPORTS_DIR, exist_ok=True)
     report_path = os.path.join(config.REPORTS_DIR, f"{project_id}.json")
-    
+    temporary_path = report_path + ".scanning"
+    from datetime import datetime, timezone
+    started_at = datetime.now(timezone.utc).isoformat()
+    previous = {}
+    if os.path.exists(report_path):
+        try:
+            with open(report_path, encoding="utf-8") as saved:
+                previous = json.load(saved)
+        except (OSError, ValueError):
+            previous = {}
+    from pathlib import Path
+    tool_python = Path(__file__).resolve().parents[1] / ".scanner-venv" / "bin" / "python"
+    scanner_python = str(tool_python) if tool_python.exists() else sys.executable
+    scanner_environment = {**os.environ, "PATH": str(Path(scanner_python).parent) + os.pathsep + os.environ.get("PATH", "")}
     try:
-        subprocess.run(
-            ["semgrep", "scan", "--config", "auto", "--config", "custom_rules.yml", "--no-git-ignore", "--exclude", ".git", "--json", "--output", report_path, repo_path],
+        command = [scanner_python, "-m", "semgrep.console_scripts.pysemgrep", "scan", "--config", os.environ.get("SEMGREP_RULESET", "p/security-audit"), "--config", "custom_rules.yml", "--no-git-ignore", "--exclude", ".git", "--metrics", "off", "--json", "--output", temporary_path, repo_path]
+        result = subprocess.run(
+            command,
             check=False,  # Returns non-zero if issues are found, which is normal
             capture_output=True,
+            timeout=300,
+            env=scanner_environment,
         )
-        
+        if result.returncode not in (0, 1) or not os.path.exists(temporary_path):
+            raise RuntimeError("The scanner did not complete successfully. Previous findings have been retained; run the scan again.")
+
         counts = {"high": 0, "medium": 0, "low": 0}
-        if os.path.exists(report_path):
-            with open(report_path, "r", encoding="utf-8") as f:
+        if os.path.exists(temporary_path):
+            with open(temporary_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
+            from .scanner_compat import recover_jsx_text
+            data = recover_jsx_text(data, repo_path, command, scanner_environment)
                 
             # Ignore vulnerabilities from .env.example files
             data["results"] = [f for f in data.get("results", []) if not f.get("path", "").endswith(".env.example")]
@@ -96,8 +196,11 @@ def _run_semgrep(project_id: str, repo_path: str) -> dict:
             for finding in data.get("results", []):
                 # Convert absolute path to relative path
                 path = finding.get("path", "")
-                if path and path.startswith(repo_path):
-                    finding["path"] = os.path.relpath(path, repo_path)
+                if path:
+                    try:
+                        finding["path"] = str(Path(path).resolve().relative_to(Path(repo_path).resolve()))
+                    except ValueError:
+                        pass
                     
                 # Guardrail: log when we are falling back to manual extraction
                 raw_lines = finding.get("extra", {}).get("lines", "").lower()
@@ -159,7 +262,25 @@ def _run_semgrep(project_id: str, repo_path: str) -> dict:
                     counts["low"] += 1
                     
             data["results"] = valid_findings
-            
+            data["scan"] = {
+                "status": "partial" if data.get("errors") else "complete",
+                "engine": "Semgrep",
+                "version": data.get("version"),
+                "started_at": started_at,
+                "finished_at": datetime.now(timezone.utc).isoformat(),
+                "files_scanned": len(data.get("paths", {}).get("scanned", [])),
+                "error_count": len(data.get("errors", [])),
+                "suppressed_count": len(suppressed_findings),
+                "parser_recovery": data.get("parser_recovery", []),
+            }
+            data["suppressed"] = suppressed_findings
+            data["fixed"] = previous.get("fixed", [])
+            present = {(f.get("path"), f.get("check_id")) for f in valid_findings}
+            if data["scan"]["status"] == "complete":
+                for old in previous.get("results", []):
+                    if old.get("review_status") == "fix_applied_pending_rescan" and (old.get("path"), old.get("check_id")) not in present:
+                        data["fixed"].append({**old, "verification_status": "not_redetected", "fixed_at": data["scan"]["finished_at"]})
+
             # Write valid findings
             with open(report_path, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2)
@@ -184,10 +305,16 @@ def _run_semgrep(project_id: str, repo_path: str) -> dict:
             # Will be merged into project meta by _run_pipeline
             return counts, file_hashes
 
-        return counts, {}
+        raise RuntimeError("The scanner produced no readable result.")
     except Exception as e:
-        print(f"[semgrep error] {e}", flush=True)
-        return {"high": 0, "medium": 0, "low": 0}, {}
+        previous.setdefault("results", [])
+        previous["scan"] = {"status": "failed", "engine": "Semgrep", "started_at": started_at, "message": "The latest scan failed. Any findings shown are from the previous scan.", "results_from_previous_scan": bool(previous["results"])}
+        with open(report_path, "w", encoding="utf-8") as saved:
+            json.dump(previous, saved, indent=2)
+        raise RuntimeError("Security scan failed. Previous evidence was retained; no clean result has been recorded.") from e
+    finally:
+        if os.path.exists(temporary_path):
+            os.remove(temporary_path)
 
 
 def rescan_vulnerabilities(project_id: str) -> dict:
@@ -257,6 +384,8 @@ def _run_pipeline(project_id: str, url: str, token: str = ""):
 
         # [2] File filter — collect all supported source files, skip noise dirs
         py_files = _filter_source_files(repo_path)
+        with _lock:
+            _projects[project_id]["files"] = len(py_files)
         _set_stage(project_id, 2)
 
         # Generate file tree before the repo is deleted, so LLM can understand repo structure
@@ -268,6 +397,8 @@ def _run_pipeline(project_id: str, url: str, token: str = ""):
 
         # [4] Code-aware splitter — chunk by function/class
         chunks = _split_files(py_files, repo_path)
+        with _lock:
+            _projects[project_id]["chunks"] = len(chunks)
         _set_stage(project_id, 4)
 
         # [4.5] Deterministic Dependency Graph
@@ -280,10 +411,15 @@ def _run_pipeline(project_id: str, url: str, token: str = ""):
             print(f"Graph build error: {e}")
 
         # [5] Embedder — chunk -> vector
+        last_saved_progress = [-1]
         def _update_embed_progress(current, total):
             with _lock:
                 if project_id in _projects:
                     _projects[project_id]["embedProgress"] = int((current / total) * 100)
+            progress = int(current / total * 100)
+            if progress // 5 != last_saved_progress[0] // 5 or current == total:
+                last_saved_progress[0] = progress
+                _persist_project(project_id)
                     
         vectors = embed_chunks([c["text"] for c in chunks], progress_callback=_update_embed_progress)
         _set_stage(project_id, 5)
@@ -315,11 +451,13 @@ def _run_pipeline(project_id: str, url: str, token: str = ""):
         with _lock:
             _projects[project_id].update(result)
         upsert_project_meta(project_id, {**_projects[project_id]})
+        _persist_project(project_id)
     except Exception as exc:  # noqa: BLE001
         with _lock:
             if project_id in _projects:
                 _projects[project_id]["status"] = "error"
                 _projects[project_id]["error"] = str(exc)
+        _persist_project(project_id)
 
 
 def _clone_repo(project_id: str, url: str, token: str = "") -> str:
@@ -342,9 +480,15 @@ def _clone_repo(project_id: str, url: str, token: str = "") -> str:
         clone_url = urlunparse(authed)
 
     dest = f"{config.REPOS_DIR}/{project_id}"
+    if os.path.isdir(os.path.join(dest, ".git")):
+        existing = Repo(dest)
+        if existing.head.is_valid():
+            existing.remotes.origin.set_url(url)
+            return dest
+        raise RuntimeError("The local repository copy is incomplete. Remove it from the workspace and connect it again.")
     os.makedirs(dest, exist_ok=True)
     try:
-        Repo.clone_from(clone_url, dest, depth=1, env={"GIT_TERMINAL_PROMPT": "0"})
+        cloned = Repo.clone_from(clone_url, dest, depth=1, env={"GIT_TERMINAL_PROMPT": "0"})
     except Exception as exc:
         import shutil
         shutil.rmtree(dest, ignore_errors=True)
@@ -375,6 +519,7 @@ def _clone_repo(project_id: str, url: str, token: str = "") -> str:
             )
         else:
             raise RuntimeError(f"Clone failed: {exc}")
+    cloned.remotes.origin.set_url(url)
     return dest
 
 

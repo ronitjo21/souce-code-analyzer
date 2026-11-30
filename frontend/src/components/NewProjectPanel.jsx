@@ -1,5 +1,4 @@
 import React, { useState, useRef, useEffect } from "react";
-import { MODEL_NAME } from "../lib/api";
 
 export default function NewProjectPanel({ open, onClose, onCreate }) {
   const [url, setUrl] = useState("");
@@ -23,9 +22,12 @@ export default function NewProjectPanel({ open, onClose, onCreate }) {
   return (
     <div className={`new-project ${open ? "open" : ""}`}>
       <form onSubmit={submit} className="new-project-form">
-        <label className="field-label">GitHub repository URL</label>
+        <label className="field-label" htmlFor="repository-url">GitHub repository URL</label>
         <input
           ref={inputRef}
+          id="repository-url"
+          type="url"
+          required
           className="field-input"
           placeholder="https://github.com/owner/repo"
           value={url}
@@ -34,7 +36,7 @@ export default function NewProjectPanel({ open, onClose, onCreate }) {
 
         {showToken ? (
           <>
-            <label className="field-label" style={{ marginTop: "0.75rem" }}>
+            <label className="field-label" htmlFor="repository-token" style={{ marginTop: "0.75rem" }}>
               Access Token
               <span
                 onClick={() => { setShowToken(false); setToken(""); }}
@@ -46,7 +48,9 @@ export default function NewProjectPanel({ open, onClose, onCreate }) {
             <input
               className="field-input"
               type="password"
-              placeholder="github_pat_xxxxxxxxxxxx"
+              id="repository-token"
+              autoComplete="off"
+              placeholder="GitHub access token"
               value={token}
               onChange={(e) => setToken(e.target.value)}
             />
@@ -61,7 +65,7 @@ export default function NewProjectPanel({ open, onClose, onCreate }) {
               textAlign: "left", opacity: 0.75,
             }}
           >
-            🔒 Private repo? Add access token
+            Private repository? Add an access token
           </button>
         )}
 
@@ -74,7 +78,7 @@ export default function NewProjectPanel({ open, onClose, onCreate }) {
           </button>
         </div>
         <p className="field-hint">
-          Shallow clone · Python, JS, TS, Java, Go & more · powered by {MODEL_NAME}
+          Python, JavaScript, TypeScript, Java, Go, and more. Private repositories need an access token.
         </p>
       </form>
     </div>

@@ -1,0 +1,66 @@
+/* A quiet, dimensional workspace. Transform-only motion keeps the UI responsive. */
+.app { --scene-face: rgba(233,228,218,.88); --scene-edge: rgba(248,244,235,.5); --scene-ink: #3a3730; --scene-glow: rgba(219,205,177,.12); }
+.app[data-theme="light"] { --scene-face: rgba(251,248,242,.88); --scene-edge: rgba(112,102,85,.34); --scene-ink: #5e5547; --scene-glow: rgba(189,173,145,.16); }
+.main { background-image: radial-gradient(ellipse at 70% 0%, var(--scene-glow), transparent 65%); }
+.welcome-panel { perspective: 1100px; background: linear-gradient(120deg, var(--bg-panel), var(--bg-panel-raised)); }
+.welcome-panel::after { display: none; }
+.empty-title > span { color: var(--text-secondary); }
+.brand-logo { filter: drop-shadow(0 3px 4px rgba(56,49,38,.08)); }
+.empty-title { letter-spacing: -2.2px; }
+.welcome-kicker > span { background: var(--text-secondary); box-shadow: 0 0 0 4px var(--accent-dim); }
+.welcome-copy { animation: enter-up .7s cubic-bezier(.2,.7,.2,1) both; }
+.workspace-heading { animation: enter-up .55s ease both; }
+.feature-card { animation: enter-up .65s ease both; box-shadow: 0 2px 4px rgba(40,35,25,.015); }
+.feature-card:nth-child(1) { animation-delay: .12s; }
+.feature-card:nth-child(2) { animation-delay: .21s; }
+.feature-card:nth-child(3) { animation-delay: .3s; }
+.feature-card:hover { transform: perspective(800px) translateY(-5px) rotateX(3deg); border-color: var(--text-tertiary); box-shadow: 0 16px 32px rgba(40,35,25,.07); }
+.empty-rail-wrap { animation: enter-up .7s .35s ease both; }
+.project-card:hover { transform: translateY(-2px); box-shadow: 0 10px 20px rgba(40,35,25,.05); }
+.btn-accent { position: relative; overflow: hidden; box-shadow: 0 4px 10px rgba(40,35,25,.08); }
+.btn-accent::after { content: ''; position: absolute; inset: -50% 0; width: 35%; background: linear-gradient(90deg, transparent, rgba(255,255,255,.2), transparent); transform: skewX(-20deg) translateX(-450%); pointer-events: none; }
+.btn-accent:hover::after { animation: button-shine .7s ease; }
+.workspace-nav.active { box-shadow: inset 2px 0 0 var(--accent); }
+.conversation-mark { animation: mark-float 7s ease-in-out infinite; }
+.msg { animation: enter-up .3s ease both; }
+
+.code-scene { position: relative; height: 310px; min-width: 0; isolation: isolate; perspective: 1000px; touch-action: pan-y; animation: scene-enter 1s cubic-bezier(.2,.7,.2,1) both; }
+.scene-halo { position: absolute; width: 270px; height: 270px; border-radius: 50%; background: radial-gradient(circle, var(--scene-glow), transparent 68%); top: 5px; left: calc(50% - 135px); pointer-events: none; }
+.scene-world { position: absolute; width: 260px; height: 260px; left: calc(50% - 130px); top: 10px; transform-style: preserve-3d; transform: rotateX(var(--tilt-x, 0deg)) rotateY(var(--tilt-y, 0deg)); transition: transform .25s ease-out; }
+.scene-orbit { position: absolute; width: 240px; height: 240px; left: 10px; top: 18px; border: 1px solid var(--scene-edge); border-radius: 50%; transform: rotateX(68deg) rotateZ(-20deg); opacity: .5; }
+.scene-orbit.second { width: 290px; height: 290px; left: -15px; top: -8px; border-style: dashed; opacity: .25; transform: rotateX(68deg) rotateZ(-20deg); }
+.scene-shadow { position: absolute; left: 45px; top: 166px; width: 170px; height: 57px; border-radius: 50%; background: radial-gradient(ellipse, rgba(45,38,28,.18), transparent 70%); filter: blur(8px); animation: shadow-breathe 7s ease-in-out infinite; }
+.cube-float { position: absolute; top: 65px; left: 73px; width: 114px; height: 114px; transform-style: preserve-3d; animation: cube-float 7s ease-in-out infinite; }
+.scene-cube { position: relative; width: 114px; height: 114px; transform-style: preserve-3d; animation: cube-turn 28s linear infinite; }
+.cube-face { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 7px; background: linear-gradient(140deg, var(--scene-face), color-mix(in srgb, var(--scene-face) 70%, #a8987c)); border: 1px solid var(--scene-edge); border-radius: 4px; color: var(--scene-ink); backface-visibility: hidden; box-shadow: inset 0 0 24px rgba(255,255,255,.4); }
+.cube-face strong { font-family: 'IBM Plex Mono', monospace; font-size: 29px; font-weight: 400; letter-spacing: -2px; }
+.cube-face small { font-size: 6px; letter-spacing: 2px; text-transform: uppercase; opacity: .65; }
+.cube-front { transform: translateZ(57px); }
+.cube-back { transform: rotateY(180deg) translateZ(57px); }
+.cube-right { transform: rotateY(90deg) translateZ(57px); }
+.cube-left { transform: rotateY(-90deg) translateZ(57px); }
+.cube-top { transform: rotateX(90deg) translateZ(57px); background: linear-gradient(140deg, #fffdf7, #d5cec0); }
+.cube-bottom { transform: rotateX(-90deg) translateZ(57px); }
+.scene-chip { position: absolute; z-index: 2; display: flex; align-items: center; gap: 7px; padding: 10px 12px; border: 1px solid var(--border-hair); border-radius: 10px; background: var(--bg-panel); box-shadow: 0 8px 25px rgba(45,38,28,.07); font-family: 'IBM Plex Mono', monospace; font-size: 8px; color: var(--text-secondary); animation: chip-float 7s ease-in-out infinite; }
+.scene-chip svg { width: 12px; height: 12px; }
+.scene-chip.first { left: 2%; top: 49px; transform: rotate(-6deg); }
+.scene-chip.last { right: 0; bottom: 48px; animation-delay: -3.5s; }
+.scene-caption { position: absolute; bottom: 0; width: 100%; text-align: center; color: var(--text-tertiary); font-size: 8px; letter-spacing: 2px; text-transform: uppercase; }
+.scene-caption span { margin: 0 8px; opacity: .5; }
+@keyframes enter-up { from { opacity: 0; translate: 0 14px; } to { opacity: 1; translate: 0 0; } }
+@keyframes scene-enter { from { opacity: 0; translate: 0 22px; } to { opacity: 1; translate: 0 0; } }
+@keyframes cube-turn { from { transform: rotateX(-22deg) rotateY(-35deg); } to { transform: rotateX(-22deg) rotateY(325deg); } }
+@keyframes cube-float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-13px); } }
+@keyframes chip-float { 0%, 100% { translate: 0 0; } 50% { translate: 0 -7px; } }
+@keyframes shadow-breathe { 0%, 100% { scale: 1; opacity: .65; } 50% { scale: .82; opacity: .35; } }
+@keyframes mark-float { 0%, 100% { transform: perspective(500px) rotateX(0) rotateY(-10deg) rotateZ(-4deg); } 50% { transform: perspective(500px) translateY(-5px) rotateX(7deg) rotateY(10deg) rotateZ(3deg); } }
+@keyframes button-shine { to { transform: skewX(-20deg) translateX(650%); } }
+@media (max-width: 1150px) { .scene-world { scale: .85; } .scene-chip { padding: 8px; font-size: 7px; } .code-scene { height: 280px; } }
+@media (max-width: 950px) { .code-scene { order: -1; height: 190px; margin: -8px 0 12px; } .scene-world { top: -40px; scale: .75; } .scene-halo { top: -70px; } .scene-caption { font-size: 7px; } .scene-chip.first { top: 16px; left: 12%; } .scene-chip.last { right: 10%; bottom: 35px; } }
+@media (max-width: 520px) { .code-scene { height: 160px; } .scene-world { top: -47px; scale: .62; } .scene-chip { font-size: 7px; padding: 8px; } .scene-chip.first { left: 0; top: 7px; } .scene-chip.last { right: 0; bottom: 25px; } .scene-caption { font-size: 6px; letter-spacing: 1.5px; } .empty-title { letter-spacing: -1.4px; } }
+@media (prefers-reduced-motion: reduce) {
+  .welcome-copy, .workspace-heading, .feature-card, .empty-rail-wrap, .code-scene, .scene-cube, .cube-float, .scene-chip, .scene-shadow, .conversation-mark, .msg, .btn-accent::after { animation: none !important; }
+  .scene-cube { transform: rotateX(-22deg) rotateY(-35deg); }
+  .scene-world { transform: none; transition: none; }
+  .feature-card:hover, .project-card:hover { transform: none; }
+}

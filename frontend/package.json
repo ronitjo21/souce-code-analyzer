@@ -12,7 +12,8 @@
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-markdown": "^10.1.0",
-    "react-syntax-highlighter": "^16.1.1"
+    "react-syntax-highlighter": "^16.1.1",
+    "@babel/parser": "7.29.8"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.3.1",

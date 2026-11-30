@@ -6,7 +6,7 @@
 //   GET  /projects                                        -> [ project, ... ]
 //   DELETE /projects/:id                                  -> { ok: true }
 
-export const MODEL_NAME = "Llama 3.1 8B (Chat) / Qwen 3 Coder 30B (Fix)";
+export const MODEL_NAME = "Code assistant";
 
 const BASE_URL = ""; // same-origin; Flask serves the built frontend + API
 
@@ -17,11 +17,13 @@ async function request(path, options = {}) {
     ...options,
   });
   if (!res.ok) {
-    if (res.status === 401) {
+    if (res.status === 401 && !path.startsWith("/api/login") && !path.startsWith("/api/setup")) {
       window.dispatchEvent(new Event("unauthorized"));
     }
-    const body = await res.text().catch(() => "");
-    throw new Error(`${options.method || "GET"} ${path} failed: ${res.status} ${body}`);
+    const body = await res.json().catch(() => ({}));
+    const error = new Error(body.error || `The request could not complete (HTTP ${res.status}).`);
+    error.status = res.status;
+    throw error;
   }
   if (res.status === 204) return null;
   return res.json();
@@ -107,11 +109,11 @@ export function pollIngestStatus(id, onUpdate, { intervalMs = 1000 } = {}) {
     if (cancelled) return;
     try {
       const status = await getIngestStatus(id);
-      onUpdate(status);
+      onUpdate({ ...status, pollingError: null });
       if (status.status === "ready" || status.status === "error") return;
     } catch (err) {
-      onUpdate({ status: "error", error: String(err) });
-      return;
+      if (err.status === 401 || err.status === 403) return;
+      onUpdate({ pollingError: "Connection interrupted. Waiting to reconnect…" });
     }
     if (!cancelled) setTimeout(tick, intervalMs);
   };
@@ -122,10 +124,10 @@ export function pollIngestStatus(id, onUpdate, { intervalMs = 1000 } = {}) {
   };
 }
 
-export function login(password) {
+export function login(email, password) {
   return request("/api/login", {
     method: "POST",
-    body: JSON.stringify({ password }),
+    body: JSON.stringify({ email, password }),
   });
 }
 
@@ -192,3 +194,44 @@ export function pollQualityScanStatus(id, onUpdate, { intervalMs = 2000 } = {}) 
     cancelled = true;
   };
 }
+
+export function setupWorkspace(name, email, password) {
+  return request("/api/setup", { method: "POST", body: JSON.stringify({ name, email, password }) });
+}
+export function getServices() { return request("/api/services"); }
+
+export async function streamQuestion(projectId, question, sessionId, onEvent, signal) {
+  const response = await fetch('/chat/stream', { method: 'POST', credentials: 'same-origin', headers: {'Content-Type':'application/json'}, body: JSON.stringify({projectId, question, sessionId}), signal });
+  if (!response.ok) {
+    if (response.status === 401) window.dispatchEvent(new Event('unauthorized'));
+    const data = await response.json().catch(() => ({}));
+    throw new Error(data.error || 'The assistant could not start a response.');
+  }
+  if (!response.body) throw new Error('This browser could not open a streaming response.');
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let completed = false;
+  const consume = packet => {
+    const text = packet.split('\n').filter(line => line.startsWith('data:')).map(line => line.slice(5).trim()).join('\n');
+    if (!text) return;
+    const event = JSON.parse(text);
+    if (event.type === 'error') throw new Error(event.message || 'The assistant could not respond.');
+    if (event.type === 'done') completed = true;
+    onEvent(event);
+  };
+  try {
+    while (true) {
+      const {done,value} = await reader.read();
+      buffer += decoder.decode(value || new Uint8Array(), {stream:!done});
+      const packets = buffer.split('\n\n');
+      buffer = packets.pop() || '';
+      for (const packet of packets) consume(packet);
+      if (done) break;
+    }
+    if (buffer.trim()) consume(buffer);
+    if (!completed) throw new Error('The connection closed before the response finished. You can retry the question.');
+  } finally { reader.releaseLock(); }
+}
+
+export function retryIngest(id) { return request(`/ingest/${id}/retry`, {method:"POST",body:"{}"}); }
