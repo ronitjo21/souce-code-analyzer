@@ -7,7 +7,7 @@ import { login, setupWorkspace } from "../lib/api";
 export function Dialog({ title, onClose, children, className = "" }) {
   const ref = useRef(null);
   useEffect(() => { const dialog = ref.current; const previous = document.activeElement; dialog.showModal(); return () => { dialog.close(); previous?.focus?.(); }; }, []);
-  return <dialog ref={ref} className={`studio-dialog ${className}`} onCancel={onClose} onClick={(event) => { if (event.target === ref.current) onClose(); }} aria-label={title}><button className="icon-button dialog-close" aria-label="Close dialog" onClick={onClose}>×</button>{children}</dialog>;
+  return <dialog ref={ref} className={`studio-dialog ${className}`} onCancel={event=>{event.preventDefault();onClose();}} onClick={(event) => { if (event.target === ref.current) onClose(); }} aria-label={title}><button className="icon-button dialog-close" aria-label="Close dialog" onClick={onClose}>×</button>{children}</dialog>;
 }
 
 export function Brand({ onClick }) {

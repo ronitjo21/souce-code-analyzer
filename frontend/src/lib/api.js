@@ -235,3 +235,6 @@ export async function streamQuestion(projectId, question, sessionId, onEvent, si
 }
 
 export function retryIngest(id) { return request(`/ingest/${id}/retry`, {method:"POST",body:"{}"}); }
+
+export function previewPullRequest(id, token = "") { return request(`/projects/${id}/pull-request/preview`, {method:"POST",body:JSON.stringify({token})}); }
+export function createPullRequest(id, body) { return request(`/projects/${id}/pull-request`, {method:"POST",body:JSON.stringify(body)}); }

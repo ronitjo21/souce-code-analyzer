@@ -28,5 +28,20 @@ cd ..
 
 echo "[3/3] Starting backend server..."
 cd backend
+# Start the configured local inference service when the desktop app is closed.
+if .venv/bin/python -c 'from src import config; from urllib.parse import urlparse; import sys; u=urlparse(config.CLOUD_API_URL); sys.exit(0 if u.hostname in ("127.0.0.1","localhost") and u.port==11434 else 1)'; then
+    if ! curl --fail --silent --max-time 2 http://127.0.0.1:11434/api/tags >/dev/null; then
+        if command -v ollama >/dev/null; then
+            mkdir -p data
+            ollama serve >data/ollama.log 2>&1 &
+            for attempt in {1..10}; do
+                if curl --fail --silent --max-time 2 http://127.0.0.1:11434/api/tags >/dev/null; then break; fi
+                sleep 1
+            done
+        else
+            echo "Ollama is unavailable. Install/start it for AI proposals; manual editing remains available."
+        fi
+    fi
+fi
 echo "The app will be accessible at http://localhost:$PORT"
 .venv/bin/python app.py

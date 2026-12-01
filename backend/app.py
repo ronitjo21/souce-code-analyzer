@@ -501,74 +501,32 @@ def download_repo(project_id):
 @app.post("/projects/<project_id>/push")
 @auth_required
 def push_fixes(project_id):
-    import os
-    import git
-    import uuid
-    from urllib.parse import urlparse, urlunparse, quote
-    
-    repo_path = os.path.join(config.REPORTS_DIR, "..", "repos", project_id)
-    if not os.path.exists(repo_path):
-        return jsonify({"error": "repo not found"}), 404
-        
-    data = request.json or {}
-    token = data.get("token", "").strip()
-    raw_branch = data.get("branch", "").strip()
-    # Sanitize: remove/replace characters that git rejects in ref names
-    # (spaces, \n, ~, ^, :, ?, *, [, \) and sequences like ".." or "@{"
-    import re as _re
-    safe_branch = _re.sub(r'[\s~^:?*\[\\]+', '-', raw_branch)
-    safe_branch = _re.sub(r'\.{2,}', '-', safe_branch)
-    safe_branch = _re.sub(r'-{2,}', '-', safe_branch)
-    safe_branch = safe_branch.strip('-.')
-    branch_name = safe_branch or f"security-fixes-{uuid.uuid4().hex[:6]}"
-    commit_message = data.get("commit_message", "").strip() or "Apply automated security fixes"
-    
+    return jsonify({"error":"Use the reviewed pull request workflow to publish source changes."}), 409
+
+
+@app.post("/projects/<project_id>/pull-request/preview")
+@auth_required
+def preview_pull_request(project_id):
+    from src.pull_requests import preview
+    body = request.get_json(silent=True) or {}
     try:
-        repo = git.Repo(repo_path)
-        
-        # Create or checkout branch
-        if branch_name in repo.heads:
-            current = repo.heads[branch_name]
-        else:
-            current = repo.create_head(branch_name)
-        current.checkout()
-        
-        # Add and commit all changes if the working tree is dirty
-        if repo.is_dirty() or repo.untracked_files:
-            repo.git.add(all=True)
-            repo.index.commit(commit_message)
-        
-        # Handle authentication if token is provided
-        origin = repo.remotes.origin
-        original_url = list(origin.urls)[0]
-        
-        if token:
-            parsed = urlparse(original_url)
-            encoded_token = quote(token, safe="")
-            # Replace auth in URL
-            authed = parsed._replace(netloc=f"x-access-token:{encoded_token}@{parsed.hostname}")
-            authed_url = urlunparse(authed)
-            origin.set_url(authed_url)
-            
-        try:
-            # Disable terminal prompt so git doesn't hang waiting for credentials
-            os.environ["GIT_TERMINAL_PROMPT"] = "0"
-            # Push the branch (force push to overwrite old history on that branch)
-            origin.push(branch_name)
-        finally:
-            # Always restore original URL so the token isn't saved permanently
-            if token:
-                origin.set_url(original_url)
-                
-        return jsonify({"ok": True, "branch": branch_name, "message": f"Successfully pushed to branch '{branch_name}' on GitHub!"})
-        
-    except git.exc.GitCommandError as e:
-        err_msg = str(e).lower()
-        if "authentication failed" in err_msg or "403" in err_msg or "401" in err_msg or "terminal prompts disabled" in err_msg or "could not read username" in err_msg:
-            return jsonify({"error": "Authentication failed. The repository requires a GitHub Personal Access Token (PAT) to push. Please provide a valid PAT when prompted."}), 401
-        return jsonify({"error": f"Git error: {str(e)}"}), 500
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        return jsonify(preview(project_id, str(body.get("token", "")).strip()))
+    except (ValueError, OSError) as error:
+        return jsonify({"error":str(error)}), 400
+    except Exception:
+        return jsonify({"error":"Could not read the repository changes or connect to GitHub."}), 503
+
+
+@app.post("/projects/<project_id>/pull-request")
+@auth_required
+def create_pull_request(project_id):
+    from src.pull_requests import create
+    try:
+        return jsonify(create(project_id, request.get_json(silent=True) or {})), 201
+    except (ValueError, OSError) as error:
+        return jsonify({"error":str(error)}), 400
+    except Exception:
+        return jsonify({"error":"GitHub could not complete the pull request. Check the connection and try again."}), 503
 
 
 @app.get("/projects/<project_id>/download/report")

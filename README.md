@@ -38,3 +38,11 @@ The assistant streams actual model output, supports stopping generation, and lin
 ## Checks
 
 Build the frontend with `cd frontend && npm run build`. Backend regression tests are in `backend/tests/`; run them with the backend virtual environment and pytest. No changes are automatically committed or pushed.
+
+### Editing and pull requests
+
+Open **Vulnerabilities**, select a finding, and choose **Edit file** beside the source evidence for manual editing, or **Propose a change** for local-model assistance. Review and apply the complete file to save it with a backup and rescan. Edits clear the review checkbox.
+
+Choose **Create pull request** in the report header (or remediation section) to review saved tracked-file changes, repository, base branch and GitHub identity. The app creates a new branch and a draft PR only after the publish checkbox and **Create draft PR** action. Untracked scanner artifacts are excluded. The local GitHub CLI connection uses `ronitjo21` by default (`GITHUB_LOGIN` can configure the intended account); a request-only token is also supported. The app never updates the base branch directly.
+
+When configured for local Ollama, `start.sh` starts the service if it is stopped. Proposal generation requires that service; manual editing works independently.
