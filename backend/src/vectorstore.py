@@ -68,6 +68,8 @@ def write_chunks(project_id: str, chunks: list, vectors: list):
 
 
 def query_chunks(project_id: str, query_vector: list, top_k: int = 5) -> dict:
+    from .change_workflow import require_current_index
+    require_current_index(project_id)
     client = _client_with_retry()
     collection = client.get_or_create_collection(_collection_name(project_id))
     return collection.query(query_embeddings=[query_vector], n_results=top_k)
@@ -86,6 +88,8 @@ def write_findings(project_id: str, findings: list, vectors: list):
     )
 
 def query_findings(project_id: str, query_vector: list = None, where: dict = None, top_k: int = 5) -> dict:
+    from .change_workflow import require_current_index
+    require_current_index(project_id)
     client = _client_with_retry()
     collection = client.get_or_create_collection(_findings_collection_name(project_id))
     kwargs = {}
@@ -184,3 +188,16 @@ def list_projects() -> list:
     meta = client.get_or_create_collection(_META_COLLECTION)
     result = meta.get()
     return [json.loads(d) for d in (result.get("documents") or [])]
+
+
+def replace_file_chunks(project_id, file_path, chunks, vectors):
+    """Replace one file, keeping every other source document and chat memory."""
+    import hashlib
+    collection=_client_with_retry().get_or_create_collection(_collection_name(project_id))
+    previous=collection.get(where={"file_path":file_path},include=[]).get('ids',[])
+    ids=[project_id+'-file-'+hashlib.sha256((file_path+'\0'+str(i)+'\0'+chunk['text']).encode()).hexdigest() for i,chunk in enumerate(chunks)]
+    if chunks:
+        collection.upsert(ids=ids,embeddings=vectors,documents=[c['text'] for c in chunks],metadatas=[{'file_path':file_path,'chunk_index':c['chunk_index'],'project_id':project_id} for c in chunks])
+    obsolete=[value for value in previous if value not in ids]
+    if obsolete:collection.delete(ids=obsolete)
+    return collection.count()

@@ -1,7 +1,7 @@
 import React, { useId, useState } from "react";
 
-export default function ProposalEditor({ value, original, onChange, disabled = false }) {
-  const [editing, setEditing] = useState(false);
+export default function ProposalEditor({ value, original, onChange, disabled = false, initialEditing = false }) {
+  const [editing, setEditing] = useState(initialEditing);
   const id = useId();
   const modified = value !== original;
   return <div className="proposal-editor">

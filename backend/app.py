@@ -388,6 +388,7 @@ def get_file_content(project_id):
         "end_line":   end_line,
         "total_lines": total_lines,
         "stale":      stale,
+        "source_hash": hashlib.sha256(raw).hexdigest(),
     })
 
 
@@ -408,7 +409,7 @@ def generate_vuln_report(project_id):
 @app.post("/projects/<project_id>/vulnerabilities/autofix")
 @auth_required
 def auto_fix_vulnerability(project_id):
-    return jsonify({"error": "Generate a proposed change and review it before applying. Direct autofix is disabled."}), 409
+    return evaluate_fix(project_id)
 
 
 @app.post("/projects/<project_id>/vulnerabilities/evaluate_fix")
@@ -421,7 +422,7 @@ def evaluate_fix(project_id):
     if not finding:
         return jsonify({"error": "finding is required"}), 400
     try:
-        finding = canonical_finding(project_id, finding)
+        finding = canonical_finding(project_id, finding, allow_fixed=True)
         result = evaluate_auto_fix(project_id, finding)
         if "error" in result:
             return jsonify(result), 200  # Return 200 so the frontend can display the error gracefully
@@ -433,43 +434,95 @@ def evaluate_fix(project_id):
 @app.post("/projects/<project_id>/vulnerabilities/apply_evaluated_fix")
 @auth_required
 def apply_evaluated_fix(project_id):
-    import json
-    import uuid
+    import json, uuid, os, tempfile
     from pathlib import Path
     from datetime import datetime, timezone
     from src.reporting import canonical_finding, load_report, report_path, source_path, signature
+    from src.change_workflow import project_lock, digest, mark_pending, refresh_pending
+    from src.validation import check_source
     body = request.get_json(silent=True) or {}
     content = body.get("fixed_content")
     if not isinstance(content, str) or not content.strip():
-        return jsonify({"error": "A complete replacement file is required."}), 400
+        return jsonify({"error":"A complete replacement file is required."}), 400
+    if body.get("reviewed") is not True:
+        return jsonify({"error":"Review the complete proposed file before applying it."}), 400
     try:
-        finding = canonical_finding(project_id, body.get("finding") or {})
-        target = source_path(project_id, finding.get("path", ""))
-        original = target.read_text(encoding="utf-8")
-        if content == original:
-            return jsonify({"error": "The proposed change does not change the source file."}), 400
-        backup = Path(config.DATA_DIR) / "backups" / project_id / (uuid.uuid4().hex + ".txt")
-        backup.parent.mkdir(parents=True, exist_ok=True)
-        backup.write_text(original, encoding="utf-8")
-        target.write_text(content, encoding="utf-8")
-        data = load_report(project_id)
-        for entry in data["results"]:
-            if signature(entry) == signature(finding):
-                entry["review_status"] = "fix_applied_pending_rescan"
-                entry["change_applied_at"] = datetime.now(timezone.utc).isoformat()
-        data["scan"]["status"] = "outdated"
-        data["scan"]["message"] = "Source changed after this scan. Run verification to update the findings."
-        report_path(project_id).write_text(json.dumps(data, indent=2), encoding="utf-8")
-        return jsonify({"status": "success", "file": finding["path"], "message": "Change saved locally. Verification scan required.", "verification_required": True, "removed_from_report": False})
+        with project_lock(project_id):
+            finding=canonical_finding(project_id,body.get("finding") or {},allow_fixed=True)
+            target=source_path(project_id,finding.get("path",""))
+            original=target.read_bytes()
+            if not body.get("source_hash") or body["source_hash"]!=digest(original):
+                return jsonify({"error":"The file changed since this proposal was opened. Reload the source and review a fresh proposal; nothing was overwritten."}),409
+            if content.encode()==original:
+                return jsonify({"error":"The proposed change does not change the source file."}),400
+            validation=check_source(finding['path'],content)
+            if validation['status']=='failed':
+                return jsonify({"error":"Syntax validation failed: "+validation.get('message','Check the proposed code.'),"validation":validation}),422
+            backup=Path(config.DATA_DIR)/'backups'/project_id/(uuid.uuid4().hex+'.txt')
+            backup.parent.mkdir(parents=True,exist_ok=True);backup.write_bytes(original)
+            if target.read_bytes()!=original:
+                return jsonify({"error":"The file changed while preparing the edit. Reload and review again."}),409
+            mark_pending(project_id,finding['path'])
+            temporary=None
+            try:
+                with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',dir=target.parent,prefix='.source-edit-',delete=False) as saved:
+                    saved.write(content);temporary=Path(saved.name)
+                temporary.chmod(target.stat().st_mode & 0o777)
+                if target.read_bytes()!=original:
+                    return jsonify({"error":"The file changed while preparing the edit. Reload and review again."}),409
+                os.replace(temporary,target)
+            finally:
+                if temporary and temporary.exists():temporary.unlink()
+            data=load_report(project_id)
+            if not any(signature(entry)==signature(finding) for entry in data['results']):
+                data['results'].append({k:v for k,v in finding.items() if k not in ('verification_status','fixed_at')})
+                data['fixed']=[entry for entry in data.get('fixed',[]) if signature(entry)!=signature(finding)]
+            for entry in data['results']:
+                if signature(entry)==signature(finding):
+                    entry['review_status']='fix_applied_pending_rescan'
+                    entry['change_applied_at']=datetime.now(timezone.utc).isoformat()
+            data['scan']['status']='outdated'
+            data['scan']['message']='Source changed after this scan. Run verification to update the findings.'
+            report_path(project_id).write_text(json.dumps(data,indent=2),encoding='utf-8')
+            index=refresh_pending(project_id)
+            return jsonify({"status":"success","file":finding['path'],"verification_required":True,"removed_from_report":False,"index":index,"validation":validation})
     except ValueError as error:
-        return jsonify({"error": str(error)}), 400
+        return jsonify({"error":str(error)}),400
+
+
+@app.get("/projects/<project_id>/index-status")
+@auth_required
+def source_index_status(project_id):
+    from src.change_workflow import index_status
+    return jsonify(index_status(project_id))
+
+
+@app.post("/projects/<project_id>/refresh-index")
+@auth_required
+def refresh_source_index(project_id):
+    from src.change_workflow import refresh_pending
+    return jsonify(refresh_pending(project_id))
+
+
+@app.post("/projects/<project_id>/validate-changes")
+@auth_required
+def validate_source_changes(project_id):
+    from src.validation import run_validation
+    body=request.get_json(silent=True) or {}
+    try:
+        return jsonify(run_validation(project_id,body.get('snapshot'),body.get('run_tests') is True))
+    except ValueError as error:
+        return jsonify({'error':str(error)}),409
+
 
 @app.post("/projects/<project_id>/vulnerabilities/rescan")
 @auth_required
 def rescan_vulnerabilities_route(project_id):
     from src.ingestion import rescan_vulnerabilities
     try:
-        counts = rescan_vulnerabilities(project_id)
+        from src.change_workflow import project_lock
+        with project_lock(project_id):
+            counts = rescan_vulnerabilities(project_id)
         return jsonify({"vulnerabilities": counts})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
@@ -501,74 +554,32 @@ def download_repo(project_id):
 @app.post("/projects/<project_id>/push")
 @auth_required
 def push_fixes(project_id):
-    import os
-    import git
-    import uuid
-    from urllib.parse import urlparse, urlunparse, quote
-    
-    repo_path = os.path.join(config.REPORTS_DIR, "..", "repos", project_id)
-    if not os.path.exists(repo_path):
-        return jsonify({"error": "repo not found"}), 404
-        
-    data = request.json or {}
-    token = data.get("token", "").strip()
-    raw_branch = data.get("branch", "").strip()
-    # Sanitize: remove/replace characters that git rejects in ref names
-    # (spaces, \n, ~, ^, :, ?, *, [, \) and sequences like ".." or "@{"
-    import re as _re
-    safe_branch = _re.sub(r'[\s~^:?*\[\\]+', '-', raw_branch)
-    safe_branch = _re.sub(r'\.{2,}', '-', safe_branch)
-    safe_branch = _re.sub(r'-{2,}', '-', safe_branch)
-    safe_branch = safe_branch.strip('-.')
-    branch_name = safe_branch or f"security-fixes-{uuid.uuid4().hex[:6]}"
-    commit_message = data.get("commit_message", "").strip() or "Apply automated security fixes"
-    
+    return jsonify({"error":"Use the reviewed pull request workflow to publish source changes."}), 409
+
+
+@app.post("/projects/<project_id>/pull-request/preview")
+@auth_required
+def preview_pull_request(project_id):
+    from src.pull_requests import preview
+    body = request.get_json(silent=True) or {}
     try:
-        repo = git.Repo(repo_path)
-        
-        # Create or checkout branch
-        if branch_name in repo.heads:
-            current = repo.heads[branch_name]
-        else:
-            current = repo.create_head(branch_name)
-        current.checkout()
-        
-        # Add and commit all changes if the working tree is dirty
-        if repo.is_dirty() or repo.untracked_files:
-            repo.git.add(all=True)
-            repo.index.commit(commit_message)
-        
-        # Handle authentication if token is provided
-        origin = repo.remotes.origin
-        original_url = list(origin.urls)[0]
-        
-        if token:
-            parsed = urlparse(original_url)
-            encoded_token = quote(token, safe="")
-            # Replace auth in URL
-            authed = parsed._replace(netloc=f"x-access-token:{encoded_token}@{parsed.hostname}")
-            authed_url = urlunparse(authed)
-            origin.set_url(authed_url)
-            
-        try:
-            # Disable terminal prompt so git doesn't hang waiting for credentials
-            os.environ["GIT_TERMINAL_PROMPT"] = "0"
-            # Push the branch (force push to overwrite old history on that branch)
-            origin.push(branch_name)
-        finally:
-            # Always restore original URL so the token isn't saved permanently
-            if token:
-                origin.set_url(original_url)
-                
-        return jsonify({"ok": True, "branch": branch_name, "message": f"Successfully pushed to branch '{branch_name}' on GitHub!"})
-        
-    except git.exc.GitCommandError as e:
-        err_msg = str(e).lower()
-        if "authentication failed" in err_msg or "403" in err_msg or "401" in err_msg or "terminal prompts disabled" in err_msg or "could not read username" in err_msg:
-            return jsonify({"error": "Authentication failed. The repository requires a GitHub Personal Access Token (PAT) to push. Please provide a valid PAT when prompted."}), 401
-        return jsonify({"error": f"Git error: {str(e)}"}), 500
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        return jsonify(preview(project_id, str(body.get("token", "")).strip()))
+    except (ValueError, OSError) as error:
+        return jsonify({"error":str(error)}), 400
+    except Exception:
+        return jsonify({"error":"Could not read the repository changes or connect to GitHub."}), 503
+
+
+@app.post("/projects/<project_id>/pull-request")
+@auth_required
+def create_pull_request(project_id):
+    from src.pull_requests import create
+    try:
+        return jsonify(create(project_id, request.get_json(silent=True) or {})), 201
+    except (ValueError, OSError) as error:
+        return jsonify({"error":str(error)}), 400
+    except Exception:
+        return jsonify({"error":"GitHub could not complete the pull request. Check the connection and try again."}), 503
 
 
 @app.get("/projects/<project_id>/download/report")

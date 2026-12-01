@@ -33,9 +33,11 @@ def signature(finding):
     return (finding.get("path"), finding.get("check_id"), int((finding.get("start") or {}).get("line") or 0))
 
 
-def canonical_finding(project_id, supplied):
+def canonical_finding(project_id, supplied, allow_fixed=False):
     wanted = signature(supplied)
-    for finding in load_report(project_id)["results"]:
+    report=load_report(project_id)
+    candidates=report["results"] + (report.get("fixed",[]) if allow_fixed else [])
+    for finding in candidates:
         if signature(finding) == wanted:
             return finding
     raise ValueError("This finding is no longer in the current scanner report. Refresh the report.")

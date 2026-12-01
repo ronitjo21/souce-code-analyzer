@@ -73,10 +73,10 @@ export function evaluateFix(id, finding) {
   });
 }
 
-export function applyEvaluatedFix(id, finding, fixed_content) {
+export function applyEvaluatedFix(id, finding, fixed_content, source_hash) {
   return request(`/projects/${id}/vulnerabilities/apply_evaluated_fix`, {
     method: "POST",
-    body: JSON.stringify({ finding, fixed_content }),
+    body: JSON.stringify({ finding, fixed_content, source_hash, reviewed:true }),
   });
 }
 
@@ -235,3 +235,10 @@ export async function streamQuestion(projectId, question, sessionId, onEvent, si
 }
 
 export function retryIngest(id) { return request(`/ingest/${id}/retry`, {method:"POST",body:"{}"}); }
+
+export function previewPullRequest(id, token = "") { return request(`/projects/${id}/pull-request/preview`, {method:"POST",body:JSON.stringify({token})}); }
+export function createPullRequest(id, body) { return request(`/projects/${id}/pull-request`, {method:"POST",body:JSON.stringify(body)}); }
+
+export function getIndexStatus(id) { return request(`/projects/${id}/index-status`); }
+export function refreshIndex(id) { return request(`/projects/${id}/refresh-index`, {method:"POST",body:"{}"}); }
+export function validateChanges(id, snapshot, run_tests) { return request(`/projects/${id}/validate-changes`, {method:"POST",body:JSON.stringify({snapshot,run_tests})}); }
