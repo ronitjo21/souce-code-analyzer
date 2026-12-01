@@ -331,13 +331,13 @@ def rescan_vulnerabilities(project_id: str) -> dict:
         project = None
         if project_id in _projects:
             _projects[project_id]["vulnerabilities"] = vuln_counts
-            _projects[project_id]["file_hashes"] = file_hashes
+            _projects[project_id]["file_hashes"] = {**_projects[project_id].get("file_hashes",{}),**file_hashes}
             project = _projects[project_id]
         else:
             project = get_project_meta(project_id)
             if project:
                 project["vulnerabilities"] = vuln_counts
-                project["file_hashes"] = file_hashes
+                project["file_hashes"] = {**project.get("file_hashes",{}),**file_hashes}
                 
         if project:
             upsert_project_meta(project_id, project)

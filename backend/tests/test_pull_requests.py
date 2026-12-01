@@ -9,12 +9,15 @@ from src import config, pull_requests as pr, chain
 def workspace(tmp_path,monkeypatch):
     root=tmp_path/'repos'/'project1';root.mkdir(parents=True)
     monkeypatch.setattr(config,'REPOS_DIR',str(tmp_path/'repos'))
+    monkeypatch.setattr(config,'DATA_DIR',str(tmp_path))
     repo=git.Repo.init(root,initial_branch='main')
     repo.create_remote('origin','https://github.com/ronitjo21/example.git')
     (root/'runner.py').write_text('print("original")\n')
     repo.index.add(['runner.py']);actor=git.Actor('Test Owner','test@example.test');repo.index.commit('Initial',author=actor,committer=actor)
     (root/'runner.py').write_text('print("reviewed")\n')
     (root/'.scannerwork').mkdir();(root/'.scannerwork'/'scanner.log').write_text('must not publish')
+    from src.validation import run_validation
+    run_validation('project1',pr.snapshot('project1')['snapshot'])
     return root,repo
 
 class FakeGitHub:

@@ -88,11 +88,15 @@ def preview(project_id, token=''):
     except ValueError as error:
         data['github'] = {'connected':False,'message':str(error)}
     # The complete diff is reviewable; raw replacement content need not go back.
+    from .validation import receipt, test_plan
+    record=receipt(project_id)
+    data['validation']=record if record and record.get('snapshot')==data['snapshot'] else None
+    data['test_plan']=test_plan(Path(config.REPOS_DIR)/project_id)
     data['files'] = [{'path':f['path'],'diff':f['diff']} for f in data['files']]
     return data
 
 
-def create(project_id, body):
+def _create(project_id, body):
     if body.get('reviewed') is not True:
         raise ValueError('Review the changes before creating a pull request.')
     data = snapshot(project_id)
@@ -103,6 +107,12 @@ def create(project_id, body):
     title = str(body.get('title','')).strip()
     if not title or len(title)>200:
         raise ValueError('Enter a pull request title of 1–200 characters.')
+    from .validation import receipt
+    from .change_workflow import require_current_index
+    require_current_index(project_id)
+    validation=receipt(project_id)
+    if not validation or validation.get('snapshot')!=data['snapshot'] or validation.get('status')!='passed':
+        raise ValueError('Run syntax validation and detected project tests for the current changes before publishing.')
     client = GitHub(str(body.get('token','')).strip())
     prefix = '/repos/'+data['repository']
     remote = client.call('GET',prefix+'/git/ref/heads/'+quote(data['base'],safe=''))
@@ -119,3 +129,8 @@ def create(project_id, body):
     except ValueError as error:
         raise ValueError(str(error)+' The new branch '+branch+' was created; open a pull request for it on GitHub.') from error
     return {'url':pr['html_url'],'number':pr['number'],'branch':branch,'draft':True}
+
+
+def create(project_id,body):
+    from .change_workflow import project_lock
+    with project_lock(project_id):return _create(project_id,body)

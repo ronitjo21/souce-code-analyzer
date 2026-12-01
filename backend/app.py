@@ -388,6 +388,7 @@ def get_file_content(project_id):
         "end_line":   end_line,
         "total_lines": total_lines,
         "stale":      stale,
+        "source_hash": hashlib.sha256(raw).hexdigest(),
     })
 
 
@@ -408,7 +409,7 @@ def generate_vuln_report(project_id):
 @app.post("/projects/<project_id>/vulnerabilities/autofix")
 @auth_required
 def auto_fix_vulnerability(project_id):
-    return jsonify({"error": "Generate a proposed change and review it before applying. Direct autofix is disabled."}), 409
+    return evaluate_fix(project_id)
 
 
 @app.post("/projects/<project_id>/vulnerabilities/evaluate_fix")
@@ -421,7 +422,7 @@ def evaluate_fix(project_id):
     if not finding:
         return jsonify({"error": "finding is required"}), 400
     try:
-        finding = canonical_finding(project_id, finding)
+        finding = canonical_finding(project_id, finding, allow_fixed=True)
         result = evaluate_auto_fix(project_id, finding)
         if "error" in result:
             return jsonify(result), 200  # Return 200 so the frontend can display the error gracefully
@@ -433,43 +434,95 @@ def evaluate_fix(project_id):
 @app.post("/projects/<project_id>/vulnerabilities/apply_evaluated_fix")
 @auth_required
 def apply_evaluated_fix(project_id):
-    import json
-    import uuid
+    import json, uuid, os, tempfile
     from pathlib import Path
     from datetime import datetime, timezone
     from src.reporting import canonical_finding, load_report, report_path, source_path, signature
+    from src.change_workflow import project_lock, digest, mark_pending, refresh_pending
+    from src.validation import check_source
     body = request.get_json(silent=True) or {}
     content = body.get("fixed_content")
     if not isinstance(content, str) or not content.strip():
-        return jsonify({"error": "A complete replacement file is required."}), 400
+        return jsonify({"error":"A complete replacement file is required."}), 400
+    if body.get("reviewed") is not True:
+        return jsonify({"error":"Review the complete proposed file before applying it."}), 400
     try:
-        finding = canonical_finding(project_id, body.get("finding") or {})
-        target = source_path(project_id, finding.get("path", ""))
-        original = target.read_text(encoding="utf-8")
-        if content == original:
-            return jsonify({"error": "The proposed change does not change the source file."}), 400
-        backup = Path(config.DATA_DIR) / "backups" / project_id / (uuid.uuid4().hex + ".txt")
-        backup.parent.mkdir(parents=True, exist_ok=True)
-        backup.write_text(original, encoding="utf-8")
-        target.write_text(content, encoding="utf-8")
-        data = load_report(project_id)
-        for entry in data["results"]:
-            if signature(entry) == signature(finding):
-                entry["review_status"] = "fix_applied_pending_rescan"
-                entry["change_applied_at"] = datetime.now(timezone.utc).isoformat()
-        data["scan"]["status"] = "outdated"
-        data["scan"]["message"] = "Source changed after this scan. Run verification to update the findings."
-        report_path(project_id).write_text(json.dumps(data, indent=2), encoding="utf-8")
-        return jsonify({"status": "success", "file": finding["path"], "message": "Change saved locally. Verification scan required.", "verification_required": True, "removed_from_report": False})
+        with project_lock(project_id):
+            finding=canonical_finding(project_id,body.get("finding") or {},allow_fixed=True)
+            target=source_path(project_id,finding.get("path",""))
+            original=target.read_bytes()
+            if not body.get("source_hash") or body["source_hash"]!=digest(original):
+                return jsonify({"error":"The file changed since this proposal was opened. Reload the source and review a fresh proposal; nothing was overwritten."}),409
+            if content.encode()==original:
+                return jsonify({"error":"The proposed change does not change the source file."}),400
+            validation=check_source(finding['path'],content)
+            if validation['status']=='failed':
+                return jsonify({"error":"Syntax validation failed: "+validation.get('message','Check the proposed code.'),"validation":validation}),422
+            backup=Path(config.DATA_DIR)/'backups'/project_id/(uuid.uuid4().hex+'.txt')
+            backup.parent.mkdir(parents=True,exist_ok=True);backup.write_bytes(original)
+            if target.read_bytes()!=original:
+                return jsonify({"error":"The file changed while preparing the edit. Reload and review again."}),409
+            mark_pending(project_id,finding['path'])
+            temporary=None
+            try:
+                with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',dir=target.parent,prefix='.source-edit-',delete=False) as saved:
+                    saved.write(content);temporary=Path(saved.name)
+                temporary.chmod(target.stat().st_mode & 0o777)
+                if target.read_bytes()!=original:
+                    return jsonify({"error":"The file changed while preparing the edit. Reload and review again."}),409
+                os.replace(temporary,target)
+            finally:
+                if temporary and temporary.exists():temporary.unlink()
+            data=load_report(project_id)
+            if not any(signature(entry)==signature(finding) for entry in data['results']):
+                data['results'].append({k:v for k,v in finding.items() if k not in ('verification_status','fixed_at')})
+                data['fixed']=[entry for entry in data.get('fixed',[]) if signature(entry)!=signature(finding)]
+            for entry in data['results']:
+                if signature(entry)==signature(finding):
+                    entry['review_status']='fix_applied_pending_rescan'
+                    entry['change_applied_at']=datetime.now(timezone.utc).isoformat()
+            data['scan']['status']='outdated'
+            data['scan']['message']='Source changed after this scan. Run verification to update the findings.'
+            report_path(project_id).write_text(json.dumps(data,indent=2),encoding='utf-8')
+            index=refresh_pending(project_id)
+            return jsonify({"status":"success","file":finding['path'],"verification_required":True,"removed_from_report":False,"index":index,"validation":validation})
     except ValueError as error:
-        return jsonify({"error": str(error)}), 400
+        return jsonify({"error":str(error)}),400
+
+
+@app.get("/projects/<project_id>/index-status")
+@auth_required
+def source_index_status(project_id):
+    from src.change_workflow import index_status
+    return jsonify(index_status(project_id))
+
+
+@app.post("/projects/<project_id>/refresh-index")
+@auth_required
+def refresh_source_index(project_id):
+    from src.change_workflow import refresh_pending
+    return jsonify(refresh_pending(project_id))
+
+
+@app.post("/projects/<project_id>/validate-changes")
+@auth_required
+def validate_source_changes(project_id):
+    from src.validation import run_validation
+    body=request.get_json(silent=True) or {}
+    try:
+        return jsonify(run_validation(project_id,body.get('snapshot'),body.get('run_tests') is True))
+    except ValueError as error:
+        return jsonify({'error':str(error)}),409
+
 
 @app.post("/projects/<project_id>/vulnerabilities/rescan")
 @auth_required
 def rescan_vulnerabilities_route(project_id):
     from src.ingestion import rescan_vulnerabilities
     try:
-        counts = rescan_vulnerabilities(project_id)
+        from src.change_workflow import project_lock
+        with project_lock(project_id):
+            counts = rescan_vulnerabilities(project_id)
         return jsonify({"vulnerabilities": counts})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
